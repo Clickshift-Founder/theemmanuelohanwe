@@ -104,5 +104,51 @@
     b.replaceChildren(f); b.style.cursor = 'default';
   }, { once: true }));
 
+  // contact: pick an intent, send through /api/contact; if that isn't set up yet, open the visitor's email app instead
+  const form = $('.contact-form');
+  if (form) {
+    const hints = {
+      speaking: 'Tell me about the event: audience, size, topic and format.',
+      build: 'What are you building, and where could payments, AI agents or automation help?',
+      invest: 'Who you are, what you invest in, and what you would like to explore.',
+      media: 'The outlet or project, the topic, and your deadline.',
+    };
+    const el = (k) => form.elements.namedItem(k);
+    const subjects = { speaking: 'Speaking invitation', build: 'Build together', invest: 'Investment or partnership', media: 'Media or research' };
+    const tabs = $$('.intents button');
+    const setIntent = (k) => {
+      el('intent').value = k;
+      tabs.forEach(t => t.setAttribute('aria-selected', String(t.dataset.intent === k)));
+      $$('[data-only]', form).forEach(l => { l.hidden = !l.dataset.only.split(' ').includes(k); });
+      el('message').placeholder = hints[k];
+    };
+    tabs.forEach(t => t.addEventListener('click', () => { setIntent(t.dataset.intent); el('name').focus({ preventScroll: true }); }));
+    const note = $('.form-note', form), btn = $('button[type=submit]', form);
+    const say = (msg, cls = '') => { note.textContent = msg; note.className = 'form-note ' + cls; };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(form));
+      let bad = null;
+      [['name', f.name.trim().length < 2], ['email', !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.trim())], ['message', f.message.trim().length < 10]].forEach(([k, isBad]) => {
+        el(k).classList.toggle('bad', isBad); if (isBad && !bad) bad = k;
+      });
+      if (bad) { el(bad).focus(); return say(bad === 'message' ? 'Add a few words to your message.' : `Check your ${bad}.`, 'err'); }
+      btn.disabled = true; say('Sending…');
+      try {
+        const r = await fetch('/api/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(f) });
+        if (r.ok) { form.reset(); setIntent(f.intent); return say('Thank you. Your message reached me, and I’ll reply by email.', 'ok'); }
+        if (r.status !== 503 && r.status !== 404) throw new Error();
+        // Not set up yet: hand the message to the visitor's email app.
+        const body = `${f.message}\n\n${f.name}${f.org ? `, ${f.org}` : ''}${f.date ? `\nEvent date: ${f.date}` : ''}${f.link ? `\n${f.link}` : ''}`;
+        location.href = `mailto:hello@theemmanuelohanwe.com?subject=${encodeURIComponent(`${subjects[f.intent] || 'Hello'} from ${f.name}`)}&body=${encodeURIComponent(body)}`;
+        say('Your email app should open with the message ready to send.');
+      } catch { say('That didn’t send. Please email hello@theemmanuelohanwe.com directly.', 'err'); }
+      finally { btn.disabled = false; }
+    });
+  }
+
+  // footer: back to the top
+  $$('.to-top').forEach(b => b.addEventListener('click', () => scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })));
+
   const yr = $('#yr'); if (yr) yr.textContent = new Date().getFullYear();
 })();
