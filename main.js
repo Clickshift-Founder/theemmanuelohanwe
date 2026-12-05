@@ -94,5 +94,15 @@
     sales.addEventListener('input', update); home.addEventListener('input', update); update();
   }
 
+  // video: load YouTube only when someone presses play (no tracking, fast page)
+  $$('.yt[data-yt]').forEach(b => b.addEventListener('click', () => {
+    const f = document.createElement('iframe');
+    f.src = `https://www.youtube-nocookie.com/embed/${b.dataset.yt}?autoplay=1&rel=0`;
+    f.title = b.getAttribute('aria-label') || 'Video';
+    f.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen';
+    f.allowFullscreen = true;
+    b.replaceChildren(f); b.style.cursor = 'default';
+  }, { once: true }));
+
   const yr = $('#yr'); if (yr) yr.textContent = new Date().getFullYear();
 })();
