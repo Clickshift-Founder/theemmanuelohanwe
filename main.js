@@ -147,6 +147,13 @@
     });
   }
 
+  // speaker kit: copy a bio
+  $('.copy[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    const el = $(b.dataset.copy); if (!el) return;
+    const text = [...el.querySelectorAll('p')].map(p => p.textContent.trim()).join('\n\n') || el.textContent.trim();
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; b.classList.add('done'); setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1800); } catch { /* clipboard blocked */ }
+  }));
+
   // footer: back to the top
   $$('.to-top').forEach(b => b.addEventListener('click', () => scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })));
 
