@@ -1,0 +1,9 @@
+{
+  "name": "theemmanuelohanwe",
+  "private": true,
+  "description": "Static site; /api/contact and /api/kora are Vercel functions. No build step.",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  }
+}

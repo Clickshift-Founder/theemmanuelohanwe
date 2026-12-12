@@ -1,0 +1,408 @@
+// Kora control room API: kora.theemmanuelohanwe.com (admin) and the Kora worker on the agents droplet.
+// The droplet opens no ports: its worker calls OUT to these /api/kora/worker/* routes with a bearer token.
+//
+// Env (Vercel → Settings → Environment Variables), never in the repo:
+//   KORA_DATABASE_URL   Neon Postgres connection string (Vercel → Storage → Neon, or neon.tech)
+//   KORA_SETUP_CODE     a long random phrase, used once to set the admin password (then it can be removed)
+// Everything else (session key, password hash, two-step secret, worker token hash) is created by the app and kept in kora_secrets.
+// Times are BIGINT epoch ms. Every row carries `source` ('admin' | 'kora' | 'telegram').
+
+const crypto = require('crypto');
+const { neon } = require('@neondatabase/serverless');
+
+let _sql = null;
+const db = () => {
+  if (!_sql) { if (!process.env.KORA_DATABASE_URL) throw Object.assign(new Error('KORA_DATABASE_URL is not set'), { status: 503 }); _sql = neon(process.env.KORA_DATABASE_URL); }
+  return _sql;
+};
+const q = async (text, params = []) => { const s = db(); return s.query ? s.query(text, params) : s(text, params); };
+const one = async (text, params) => (await q(text, params))[0] || null;
+const now = () => Date.now();
+
+const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
+const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'sunday', 'other'];
+const STATUSES = ['draft', 'approved', 'posting', 'published', 'skipped', 'failed'];
+const DEFAULT_SETTINGS = {
+  paused: false,
+  timezone_offset_min: 60, // Africa/Lagos, UTC+1 all year
+  drafts_per_day: 3,
+  quiet_hours: { from: '22:00', to: '06:30' },
+  telegram_approvals: true,
+  platforms: {
+    linkedin: { enabled: true, auto_publish: true, daily_cap: 1, times: ['08:30'] },
+    x: { enabled: false, auto_publish: false, daily_cap: 2, times: ['09:00', '18:00'] },
+    facebook: { enabled: false, auto_publish: false, daily_cap: 1, times: ['19:00'] },
+    instagram: { enabled: false, auto_publish: false, daily_cap: 1, times: ['19:30'] },
+    tiktok: { enabled: false, auto_publish: false, daily_cap: 1, times: ['20:00'] },
+    youtube: { enabled: false, auto_publish: false, daily_cap: 1, times: ['17:00'] },
+  },
+  series: {
+    bitya: { enabled: true, per_week: 1 }, from2045: { enabled: true, per_week: 1 }, build_notes: { enabled: true, per_week: 2 },
+    money_truths: { enabled: true, per_week: 1 }, nations: { enabled: true, per_week: 1 }, sunday: { enabled: true, per_week: 1 },
+  },
+};
+
+// ── schema (idempotent, once per cold start)
+let ready = null;
+const ensure = () => ready || (ready = (async () => {
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS kora_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS kora_settings (key TEXT PRIMARY KEY, value JSONB NOT NULL, updated_at BIGINT NOT NULL, source TEXT NOT NULL DEFAULT 'admin')`,
+    `CREATE TABLE IF NOT EXISTS kora_posts (id BIGSERIAL PRIMARY KEY, platform TEXT NOT NULL, series TEXT NOT NULL DEFAULT 'other', format TEXT NOT NULL DEFAULT 'text',
+      title TEXT, body TEXT NOT NULL DEFAULT '', media JSONB NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'draft', scheduled_for BIGINT, published_at BIGINT,
+      external_id TEXT, external_url TEXT, error TEXT, note TEXT, approved_at BIGINT, approved_via TEXT, claimed_at BIGINT, source TEXT NOT NULL DEFAULT 'kora',
+      created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS kora_posts_status ON kora_posts (status, scheduled_for)`,
+    `CREATE TABLE IF NOT EXISTS kora_metrics (id BIGSERIAL PRIMARY KEY, post_id BIGINT NOT NULL, captured_at BIGINT NOT NULL, impressions INT, reactions INT, comments INT,
+      shares INT, clicks INT, saves INT, video_views INT, source TEXT NOT NULL DEFAULT 'kora', created_at BIGINT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS kora_metrics_post ON kora_metrics (post_id, captured_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS kora_followers (id BIGSERIAL PRIMARY KEY, platform TEXT NOT NULL, at BIGINT NOT NULL, count INT NOT NULL, source TEXT NOT NULL DEFAULT 'kora')`,
+    `CREATE TABLE IF NOT EXISTS kora_accounts (platform TEXT PRIMARY KEY, connected BOOLEAN NOT NULL DEFAULT false, handle TEXT, token_expires_at BIGINT, last_checked BIGINT,
+      last_error TEXT, can_publish BOOLEAN NOT NULL DEFAULT false, can_read_metrics BOOLEAN NOT NULL DEFAULT false, source TEXT NOT NULL DEFAULT 'kora')`,
+    `CREATE TABLE IF NOT EXISTS kora_logs (id BIGSERIAL PRIMARY KEY, at BIGINT NOT NULL, level TEXT NOT NULL DEFAULT 'info', scope TEXT NOT NULL DEFAULT 'kora', message TEXT NOT NULL,
+      data JSONB, source TEXT NOT NULL DEFAULT 'kora')`,
+    `CREATE INDEX IF NOT EXISTS kora_logs_at ON kora_logs (at DESC)`,
+    `CREATE TABLE IF NOT EXISTS kora_commands (id BIGSERIAL PRIMARY KEY, command TEXT NOT NULL, args JSONB NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'queued',
+      result TEXT, created_at BIGINT NOT NULL, taken_at BIGINT, done_at BIGINT, source TEXT NOT NULL DEFAULT 'admin')`,
+    `CREATE TABLE IF NOT EXISTS kora_heartbeats (worker TEXT PRIMARY KEY, at BIGINT NOT NULL, version TEXT, info JSONB, source TEXT NOT NULL DEFAULT 'kora')`,
+    `CREATE TABLE IF NOT EXISTS kora_ideas (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL, tags TEXT, series TEXT, used_at BIGINT, used_post_id BIGINT, source TEXT NOT NULL DEFAULT 'admin',
+      created_at BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS kora_login_attempts (id BIGSERIAL PRIMARY KEY, ip TEXT NOT NULL, at BIGINT NOT NULL, ok BOOLEAN NOT NULL)`,
+  ];
+  for (const s of stmts) await q(s);
+  if (!(await secret('session_key'))) await setSecret('session_key', crypto.randomBytes(48).toString('base64url'));
+})().catch((e) => { ready = null; throw e; }));
+
+const secret = async (k) => (await one(`SELECT value FROM kora_secrets WHERE key=$1`, [k]))?.value || null;
+const setSecret = (k, v) => q(`INSERT INTO kora_secrets (key,value,updated_at) VALUES ($1,$2,$3) ON CONFLICT (key) DO UPDATE SET value=$2, updated_at=$3`, [k, v, now()]);
+const delSecret = (k) => q(`DELETE FROM kora_secrets WHERE key=$1`, [k]);
+
+async function getSettings() {
+  const r = await one(`SELECT value FROM kora_settings WHERE key='main'`);
+  const s = r?.value || {};
+  const merged = { ...DEFAULT_SETTINGS, ...s, platforms: { ...DEFAULT_SETTINGS.platforms }, series: { ...DEFAULT_SETTINGS.series } };
+  for (const p of PLATFORMS) merged.platforms[p] = { ...DEFAULT_SETTINGS.platforms[p], ...(s.platforms?.[p] || {}) };
+  for (const k of Object.keys(DEFAULT_SETTINGS.series)) merged.series[k] = { ...DEFAULT_SETTINGS.series[k], ...(s.series?.[k] || {}) };
+  merged.approval_required = true; // never optional: every post is approved by Emmanuel
+  return merged;
+}
+
+// ── crypto helpers
+const eq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+function hashPassword(pw) { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64, { N: 16384, r: 8, p: 1 }); return `scrypt$${salt.toString('base64')}$${h.toString('base64')}`; }
+function checkPassword(pw, stored) {
+  const [alg, s, h] = String(stored || '').split('$'); if (alg !== 'scrypt' || !s || !h) return false;
+  const got = crypto.scryptSync(pw, Buffer.from(s, 'base64'), 64, { N: 16384, r: 8, p: 1 });
+  return crypto.timingSafeEqual(got, Buffer.from(h, 'base64'));
+}
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const b32encode = (buf) => { let bits = '', out = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); for (let i = 0; i + 5 <= bits.length; i += 5) out += B32[parseInt(bits.slice(i, i + 5), 2)]; return out; };
+const b32decode = (s) => { let bits = ''; for (const c of s.replace(/=+$/, '').toUpperCase()) { const v = B32.indexOf(c); if (v < 0) continue; bits += v.toString(2).padStart(5, '0'); } const out = []; for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2)); return Buffer.from(out); };
+function totpAt(secretB32, step) {
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', b32decode(secretB32)).update(msg).digest();
+  const o = h[h.length - 1] & 15; const n = (h.readUInt32BE(o) & 0x7fffffff) % 1e6; return String(n).padStart(6, '0');
+}
+const totpOk = (secretB32, code) => { const c = String(code || '').replace(/\s/g, ''); if (!/^\d{6}$/.test(c)) return false; const st = Math.floor(now() / 30000); return [-1, 0, 1].some(d => eq(totpAt(secretB32, st + d), c)); };
+
+// ── sessions (HttpOnly cookie, 12 hours, bound to the password version)
+const COOKIE = 'kora_s';
+async function makeSession(res) {
+  const key = await secret('session_key'); const v = (await secret('pw_version')) || '1';
+  const body = Buffer.from(JSON.stringify({ exp: now() + 12 * 3600e3, v })).toString('base64url');
+  const sig = crypto.createHmac('sha256', key).update(body).digest('base64url');
+  res.setHeader('Set-Cookie', `${COOKIE}=${body}.${sig}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`);
+}
+const clearSession = (res) => res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`);
+async function authed(req) {
+  const m = String(req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`)); if (!m) return false;
+  const [body, sig] = m[1].split('.'); if (!body || !sig) return false;
+  const key = await secret('session_key'); if (!key) return false;
+  if (!eq(crypto.createHmac('sha256', key).update(body).digest('base64url'), sig)) return false;
+  try { const p = JSON.parse(Buffer.from(body, 'base64url').toString()); return p.exp > now() && String(p.v) === String((await secret('pw_version')) || '1'); } catch { return false; }
+}
+const ipOf = (req) => String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || 'unknown').trim().slice(0, 64);
+async function tooManyFails(ip) {
+  const r = await one(`SELECT count(*)::int AS n FROM kora_login_attempts WHERE ip=$1 AND ok=false AND at > $2`, [ip, now() - 15 * 60e3]);
+  return (r?.n || 0) >= 8;
+}
+const noteAttempt = (ip, ok) => q(`INSERT INTO kora_login_attempts (ip, at, ok) VALUES ($1,$2,$3)`, [ip, now(), ok]);
+const log = (level, scope, message, data, source = 'admin') => q(`INSERT INTO kora_logs (at, level, scope, message, data, source) VALUES ($1,$2,$3,$4,$5,$6)`, [now(), level, scope, String(message).slice(0, 2000), data ? JSON.stringify(data) : null, source]);
+
+// ── scheduling: the next free posting time for a platform (Lagos time, daily cap respected)
+async function nextSlot(platform, settings) {
+  const p = settings.platforms[platform] || {}; const times = (p.times || []).filter(t => /^\d{2}:\d{2}$/.test(t)).sort();
+  if (!times.length) return now();
+  const off = (settings.timezone_offset_min ?? 60) * 60e3;
+  const taken = await q(`SELECT COALESCE(scheduled_for, published_at) AS t FROM kora_posts WHERE platform=$1 AND status IN ('approved','posting','published') AND COALESCE(scheduled_for, published_at) > $2`, [platform, now() - 86400e3]);
+  const perDay = {}; for (const r of taken) { const d = new Date(Number(r.t) + off).toISOString().slice(0, 10); perDay[d] = (perDay[d] || 0) + 1; }
+  const takenSet = new Set(taken.map(r => Number(r.t)));
+  for (let day = 0; day < 30; day++) {
+    const local = new Date(now() + off + day * 86400e3); const d = local.toISOString().slice(0, 10);
+    if ((perDay[d] || 0) >= (p.daily_cap || 1)) continue;
+    for (const t of times) {
+      const ts = Date.parse(`${d}T${t}:00Z`) - off;
+      if (ts > now() + 60e3 && !takenSet.has(ts)) return ts;
+    }
+  }
+  return now() + 86400e3;
+}
+
+// ── small input helpers
+const str = (v, n) => (v == null ? null : String(v).slice(0, n));
+const int = (v) => (v === '' || v == null || !Number.isFinite(+v) ? null : Math.max(0, Math.round(+v)));
+const pick = (v, list, d) => (list.includes(v) ? v : d);
+const body = (req) => { let b = req.body; if (typeof b === 'string') { try { b = JSON.parse(b); } catch { b = {}; } } return b || {}; };
+
+// ── admin routes
+const admin = {
+  'GET overview': async () => {
+    const settings = await getSettings();
+    const [counts, hb, accounts, next, errors, cmds] = await Promise.all([
+      q(`SELECT status, count(*)::int AS n FROM kora_posts GROUP BY status`),
+      q(`SELECT worker, at, version, info FROM kora_heartbeats ORDER BY at DESC LIMIT 3`),
+      q(`SELECT * FROM kora_accounts ORDER BY platform`),
+      q(`SELECT id, platform, series, format, LEFT(body, 160) AS body, scheduled_for, status FROM kora_posts WHERE status IN ('approved','posting') ORDER BY COALESCE(scheduled_for, 0) LIMIT 6`),
+      q(`SELECT at, scope, message FROM kora_logs WHERE level='error' AND at > $1 ORDER BY at DESC LIMIT 5`, [now() - 86400e3]),
+      q(`SELECT id, command, status, created_at, result FROM kora_commands ORDER BY id DESC LIMIT 5`),
+    ]);
+    const week = await one(`SELECT count(*)::int AS n FROM kora_posts WHERE status='published' AND published_at > $1`, [now() - 7 * 86400e3]);
+    return { settings, counts: Object.fromEntries(counts.map(r => [r.status, r.n])), heartbeat: hb, accounts, next, errors, commands: cmds, publishedThisWeek: week?.n || 0, now: now() };
+  },
+  'GET posts': async (req) => {
+    const st = String(req.query.status || 'draft').split(',').filter(s => STATUSES.includes(s));
+    const plat = PLATFORMS.includes(req.query.platform) ? req.query.platform : null;
+    const before = int(req.query.before);
+    const rows = await q(`SELECT p.*, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views, m.captured_at AS metrics_at, m.source AS metrics_source
+      FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
+      WHERE p.status = ANY($1) AND ($2::text IS NULL OR p.platform=$2) AND ($3::bigint IS NULL OR p.id < $3)
+      ORDER BY ${st.includes('published') ? 'p.published_at DESC NULLS LAST,' : st.includes('approved') ? 'p.scheduled_for ASC NULLS FIRST,' : ''} p.id DESC LIMIT 40`, [st.length ? st : ['draft'], plat, before]);
+    return { posts: rows };
+  },
+  'POST posts': async (req) => {
+    const b = body(req); const text = str(b.body, 6000) || '';
+    if (text.trim().length < 3) throw Object.assign(new Error('Write the post first.'), { status: 400 });
+    const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, media, status, note, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,'admin',$8,$8) RETURNING id`,
+      [pick(b.platform, PLATFORMS, 'linkedin'), pick(b.series, SERIES, 'other'), pick(b.format, ['text', 'image', 'carousel', 'video', 'thread'], 'text'), str(b.title, 200), text, JSON.stringify(Array.isArray(b.media) ? b.media.slice(0, 10) : []), str(b.note, 500), now()]);
+    await log('info', 'queue', `Draft #${r.id} written in the admin`);
+    return { id: r.id };
+  },
+  'PATCH post': async (req) => {
+    const b = body(req); const id = int(b.id); const p = await one(`SELECT * FROM kora_posts WHERE id=$1`, [id]);
+    if (!p) throw Object.assign(new Error('That post no longer exists.'), { status: 404 });
+    const settings = await getSettings(); const t = now();
+    switch (b.action) {
+      case 'edit':
+        if (!['draft', 'approved', 'failed'].includes(p.status)) throw Object.assign(new Error('Only drafts, approved or failed posts can be edited.'), { status: 409 });
+        await q(`UPDATE kora_posts SET body=$2, title=$3, platform=$4, series=$5, note=$6, updated_at=$7 WHERE id=$1`, [id, str(b.body, 6000) ?? p.body, str(b.title, 200) ?? p.title, pick(b.platform, PLATFORMS, p.platform), pick(b.series, SERIES, p.series), str(b.note, 500) ?? p.note, t]);
+        break;
+      case 'approve': case 'schedule': case 'post_now': {
+        if (!['draft', 'approved', 'failed'].includes(p.status)) throw Object.assign(new Error('This post is already ' + p.status + '.'), { status: 409 });
+        let when = b.action === 'post_now' ? t : int(b.scheduled_for);
+        if (b.action === 'schedule' && (!when || when < t - 60e3)) throw Object.assign(new Error('Pick a time in the future.'), { status: 400 });
+        if (!when) when = await nextSlot(p.platform, settings);
+        await q(`UPDATE kora_posts SET status='approved', scheduled_for=$2, approved_at=COALESCE(approved_at,$3), approved_via='web', error=NULL, updated_at=$3 WHERE id=$1`, [id, when, t]);
+        await log('info', 'queue', `#${id} approved for ${p.platform}`, { scheduled_for: when });
+        break;
+      }
+      case 'unapprove':
+        if (p.status !== 'approved') throw Object.assign(new Error('Only approved posts can go back to drafts.'), { status: 409 });
+        await q(`UPDATE kora_posts SET status='draft', scheduled_for=NULL, updated_at=$2 WHERE id=$1`, [id, t]); break;
+      case 'skip':
+        if (!['draft', 'approved', 'failed'].includes(p.status)) throw Object.assign(new Error('This post is already ' + p.status + '.'), { status: 409 });
+        await q(`UPDATE kora_posts SET status='skipped', updated_at=$2 WHERE id=$1`, [id, t]); break;
+      case 'mark_published': // posted by hand (e.g. TikTok, Instagram): record it so its numbers can be tracked
+        await q(`UPDATE kora_posts SET status='published', published_at=COALESCE($2,$3), external_url=COALESCE($4, external_url), error=NULL, updated_at=$3 WHERE id=$1`, [id, int(b.published_at), t, str(b.external_url, 500)]);
+        await log('info', 'queue', `#${id} marked as posted by hand`); break;
+      default: throw Object.assign(new Error('Unknown action'), { status: 400 });
+    }
+    return { ok: true, post: await one(`SELECT * FROM kora_posts WHERE id=$1`, [id]) };
+  },
+  'POST metrics': async (req) => { // numbers typed in by hand (LinkedIn does not share personal post numbers with apps)
+    const b = body(req); const id = int(b.post_id);
+    if (!(await one(`SELECT id FROM kora_posts WHERE id=$1`, [id]))) throw Object.assign(new Error('That post no longer exists.'), { status: 404 });
+    await q(`INSERT INTO kora_metrics (post_id, captured_at, impressions, reactions, comments, shares, clicks, saves, video_views, source, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'admin',$2)`,
+      [id, now(), int(b.impressions), int(b.reactions), int(b.comments), int(b.shares), int(b.clicks), int(b.saves), int(b.video_views)]);
+    return { ok: true };
+  },
+  'POST followers': async (req) => {
+    const b = body(req); const c = int(b.count); if (c == null) throw Object.assign(new Error('Type the follower count.'), { status: 400 });
+    await q(`INSERT INTO kora_followers (platform, at, count, source) VALUES ($1,$2,$3,'admin')`, [pick(b.platform, PLATFORMS, 'linkedin'), now(), c]);
+    return { ok: true };
+  },
+  'GET results': async (req) => {
+    const days = Math.min(365, int(req.query.days) || 30); const since = now() - days * 86400e3;
+    const latest = `SELECT DISTINCT ON (post_id) * FROM kora_metrics ORDER BY post_id, captured_at DESC`;
+    const rows = await q(`SELECT p.id, p.platform, p.series, p.published_at, COALESCE(m.impressions,0) AS impressions, COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements,
+      COALESCE(m.clicks,0) AS clicks, m.post_id IS NOT NULL AS has_numbers FROM kora_posts p LEFT JOIN (${latest}) m ON m.post_id=p.id WHERE p.status='published' AND p.published_at > $1`, [since]);
+    const followers = await q(`SELECT DISTINCT ON (platform) platform, count, at FROM kora_followers ORDER BY platform, at DESC`);
+    const firstF = await q(`SELECT DISTINCT ON (platform) platform, count, at FROM kora_followers WHERE at > $1 ORDER BY platform, at ASC`, [since]);
+    return { days, posts: rows, followers, followersStart: firstF, now: now() };
+  },
+  'GET logs': async (req) => {
+    const level = ['info', 'warn', 'error'].includes(req.query.level) ? req.query.level : null;
+    const scope = str(req.query.scope, 40); const before = int(req.query.before);
+    return { logs: await q(`SELECT * FROM kora_logs WHERE ($1::text IS NULL OR level=$1) AND ($2::text IS NULL OR scope ILIKE '%'||$2||'%') AND ($3::bigint IS NULL OR id < $3) ORDER BY id DESC LIMIT 80`, [level, scope || null, before]) };
+  },
+  'GET settings': async () => ({ settings: await getSettings() }),
+  'PUT settings': async (req) => {
+    const b = body(req).settings || {}; const cur = await getSettings(); const time = (t) => /^\d{2}:\d{2}$/.test(t);
+    const next = {
+      paused: !!b.paused, timezone_offset_min: 60,
+      drafts_per_day: Math.min(12, Math.max(0, int(b.drafts_per_day) ?? cur.drafts_per_day)),
+      quiet_hours: { from: time(b.quiet_hours?.from) ? b.quiet_hours.from : cur.quiet_hours.from, to: time(b.quiet_hours?.to) ? b.quiet_hours.to : cur.quiet_hours.to },
+      telegram_approvals: b.telegram_approvals !== false, platforms: {}, series: {},
+    };
+    for (const p of PLATFORMS) { const x = b.platforms?.[p] || {}; next.platforms[p] = { enabled: !!x.enabled, auto_publish: !!x.auto_publish, daily_cap: Math.min(10, Math.max(0, int(x.daily_cap) ?? 1)), times: (Array.isArray(x.times) ? x.times : []).filter(time).slice(0, 6) }; }
+    for (const k of Object.keys(DEFAULT_SETTINGS.series)) { const x = b.series?.[k] || {}; next.series[k] = { enabled: !!x.enabled, per_week: Math.min(14, Math.max(0, int(x.per_week) ?? 1)) }; }
+    await q(`INSERT INTO kora_settings (key, value, updated_at, source) VALUES ('main',$1,$2,'admin') ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=$2`, [JSON.stringify(next), now()]);
+    if (next.paused !== cur.paused) await log('warn', 'controls', next.paused ? 'Kora paused from the admin' : 'Kora resumed from the admin');
+    else await log('info', 'controls', 'Settings saved');
+    return { settings: await getSettings() };
+  },
+  'POST command': async (req) => {
+    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library'], null);
+    if (!cmd) throw Object.assign(new Error('Unknown command'), { status: 400 });
+    const r = await one(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ($1,$2,$3,'admin') RETURNING id`, [cmd, JSON.stringify(b.args || {}), now()]);
+    await log('info', 'controls', `Command queued: ${cmd}`); return { id: r.id };
+  },
+  'GET ideas': async () => ({ ideas: await q(`SELECT * FROM kora_ideas ORDER BY (used_at IS NOT NULL), id DESC LIMIT 200`) }),
+  'POST ideas': async (req) => {
+    const b = body(req); const text = str(b.text, 4000) || '';
+    if (text.trim().length < 3) throw Object.assign(new Error('Write the idea first.'), { status: 400 });
+    const r = await one(`INSERT INTO kora_ideas (text, tags, series, source, created_at) VALUES ($1,$2,$3,'admin',$4) RETURNING id`, [text, str(b.tags, 200), SERIES.includes(b.series) ? b.series : null, now()]);
+    return { id: r.id };
+  },
+  'DELETE idea': async (req) => { await q(`DELETE FROM kora_ideas WHERE id=$1`, [int(req.query.id)]); return { ok: true }; },
+  'POST totp/begin': async () => { const s = b32encode(crypto.randomBytes(20)); await setSecret('totp_pending', s); return { secret: s, uri: `otpauth://totp/Kora:Emmanuel?secret=${s}&issuer=Kora&digits=6&period=30` }; },
+  'POST totp/confirm': async (req) => {
+    const s = await secret('totp_pending'); if (!s) throw Object.assign(new Error('Start again.'), { status: 400 });
+    if (!totpOk(s, body(req).code)) throw Object.assign(new Error('That code did not match. Check the time on your phone and try the newest code.'), { status: 400 });
+    await setSecret('totp_secret', s); await delSecret('totp_pending'); await log('warn', 'security', 'Two-step sign-in turned on'); return { ok: true };
+  },
+  'POST password': async (req, res) => {
+    const b = body(req); if (!checkPassword(String(b.current || ''), await secret('password_hash'))) throw Object.assign(new Error('Your current password is wrong.'), { status: 400 });
+    if (String(b.next || '').length < 12) throw Object.assign(new Error('Use at least 12 characters.'), { status: 400 });
+    await setSecret('password_hash', hashPassword(String(b.next))); await setSecret('pw_version', String(now()));
+    await makeSession(res); await log('warn', 'security', 'Password changed; other sessions signed out'); return { ok: true };
+  },
+  'POST worker-token': async () => {
+    const tok = 'kora_' + crypto.randomBytes(32).toString('base64url');
+    await setSecret('worker_token_hash', sha(tok)); await log('warn', 'security', 'A new worker token was created; the old one stopped working');
+    return { token: tok };
+  },
+  'GET security': async () => ({ totp: !!(await secret('totp_secret')), workerToken: !!(await secret('worker_token_hash')) }),
+};
+
+// ── worker routes (Bearer token)
+const worker = {
+  'POST worker/sync': async (req) => {
+    const b = body(req); const t = now(); const name = str(b.worker, 40) || 'agents';
+    await q(`INSERT INTO kora_heartbeats (worker, at, version, info) VALUES ($1,$2,$3,$4) ON CONFLICT (worker) DO UPDATE SET at=$2, version=$3, info=$4`, [name, t, str(b.version, 40), JSON.stringify(b.info || {})]);
+    for (const a of (Array.isArray(b.accounts) ? b.accounts : []).slice(0, 10)) {
+      if (!PLATFORMS.includes(a.platform)) continue;
+      await q(`INSERT INTO kora_accounts (platform, connected, handle, token_expires_at, last_checked, last_error, can_publish, can_read_metrics) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT (platform) DO UPDATE SET connected=$2, handle=$3, token_expires_at=$4, last_checked=$5, last_error=$6, can_publish=$7, can_read_metrics=$8`,
+        [a.platform, !!a.connected, str(a.handle, 100), int(a.token_expires_at), t, str(a.last_error, 500), !!a.can_publish, !!a.can_read_metrics]);
+    }
+    const settings = await getSettings();
+    // a post claimed more than 15 minutes ago with no answer is NOT retried (it may have gone out): a person decides
+    const stuck = await q(`UPDATE kora_posts SET status='failed', error='No answer from the worker after it took this post. Check the platform before retrying, it may have been posted.', updated_at=$1 WHERE status='posting' AND claimed_at < $2 RETURNING id`, [t, t - 15 * 60e3]);
+    for (const s of stuck) await log('error', 'publish', `#${s.id}: the worker took it but never answered`, null, 'kora');
+    const commands = await q(`UPDATE kora_commands SET status='taken', taken_at=$1 WHERE id IN (SELECT id FROM kora_commands WHERE status='queued' ORDER BY id LIMIT 10) RETURNING id, command, args`, [t]);
+    let due = [];
+    if (!settings.paused) {
+      const auto = PLATFORMS.filter(p => settings.platforms[p].enabled && settings.platforms[p].auto_publish);
+      if (auto.length) due = await q(`UPDATE kora_posts SET status='posting', claimed_at=$1, updated_at=$1 WHERE id IN (SELECT id FROM kora_posts WHERE status='approved' AND platform = ANY($2) AND COALESCE(scheduled_for,0) <= $1 ORDER BY scheduled_for NULLS FIRST LIMIT 3) RETURNING id, platform, series, format, title, body, media`, [t, auto]);
+    }
+    const ideas = await q(`SELECT id, text, tags, series FROM kora_ideas WHERE used_at IS NULL ORDER BY id LIMIT 30`);
+    const drafts = await one(`SELECT count(*)::int AS n FROM kora_posts WHERE status='draft'`);
+    return { settings, commands, due, ideas, waitingDrafts: drafts?.n || 0, now: t };
+  },
+  'POST worker/drafts': async (req) => {
+    const list = (Array.isArray(body(req).drafts) ? body(req).drafts : []).slice(0, 20); const ids = []; const t = now();
+    for (const d of list) {
+      const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, media, status, note, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,'kora',$8,$8) RETURNING id`,
+        [pick(d.platform, PLATFORMS, 'linkedin'), pick(d.series, SERIES, 'other'), pick(d.format, ['text', 'image', 'carousel', 'video', 'thread'], 'text'), str(d.title, 200), str(d.body, 6000) || '', JSON.stringify(Array.isArray(d.media) ? d.media.slice(0, 10) : []), str(d.note, 500), t]);
+      ids.push(r.id);
+      if (int(d.idea_id)) await q(`UPDATE kora_ideas SET used_at=$2, used_post_id=$3 WHERE id=$1`, [int(d.idea_id), t, r.id]);
+    }
+    if (ids.length) await log('info', 'drafts', `${ids.length} new draft(s) waiting for approval`, { ids }, 'kora');
+    return { ids };
+  },
+  'POST worker/result': async (req) => {
+    const b = body(req); const id = int(b.id); const t = now();
+    if (b.ok) await q(`UPDATE kora_posts SET status='published', published_at=$2, external_id=$3, external_url=$4, error=NULL, updated_at=$2 WHERE id=$1 AND status='posting'`, [id, t, str(b.external_id, 200), str(b.external_url, 500)]);
+    else await q(`UPDATE kora_posts SET status='failed', error=$2, updated_at=$3 WHERE id=$1 AND status='posting'`, [id, str(b.error, 1000) || 'Failed', t]);
+    await log(b.ok ? 'info' : 'error', 'publish', b.ok ? `#${id} published` : `#${id} failed: ${str(b.error, 300)}`, null, 'kora');
+    return { ok: true };
+  },
+  'POST worker/metrics': async (req) => {
+    const t = now();
+    for (const m of (Array.isArray(body(req).metrics) ? body(req).metrics : []).slice(0, 200))
+      await q(`INSERT INTO kora_metrics (post_id, captured_at, impressions, reactions, comments, shares, clicks, saves, video_views, source, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'kora',$2)`,
+        [int(m.post_id), t, int(m.impressions), int(m.reactions), int(m.comments), int(m.shares), int(m.clicks), int(m.saves), int(m.video_views)]);
+    for (const f of (Array.isArray(body(req).followers) ? body(req).followers : []).slice(0, 10))
+      if (PLATFORMS.includes(f.platform) && int(f.count) != null) await q(`INSERT INTO kora_followers (platform, at, count, source) VALUES ($1,$2,$3,'kora')`, [f.platform, t, int(f.count)]);
+    return { ok: true };
+  },
+  'POST worker/logs': async (req) => {
+    for (const l of (Array.isArray(body(req).logs) ? body(req).logs : []).slice(0, 100))
+      await q(`INSERT INTO kora_logs (at, level, scope, message, data, source) VALUES ($1,$2,$3,$4,$5,'kora')`, [int(l.at) || now(), pick(l.level, ['info', 'warn', 'error'], 'info'), str(l.scope, 40) || 'kora', str(l.message, 2000) || '', l.data ? JSON.stringify(l.data).slice(0, 8000) : null]);
+    return { ok: true };
+  },
+  'POST worker/command': async (req) => {
+    const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4 WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]);
+    return { ok: true };
+  },
+};
+
+module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Robots-Tag', 'noindex');
+  const route = String(req.query.route || '').replace(/^\/+|\/+$/g, '');
+  const key = `${req.method} ${route}`;
+  try {
+    await ensure();
+    if (key === 'GET state') {
+      const hasPw = !!(await secret('password_hash'));
+      return res.json({ setup: !hasPw, setupAllowed: !hasPw && !!process.env.KORA_SETUP_CODE, authed: hasPw && (await authed(req)), totp: !!(await secret('totp_secret')) });
+    }
+    if (key === 'POST setup') {
+      if (await secret('password_hash')) return res.status(409).json({ error: 'Already set up. Sign in.' });
+      const ip = ipOf(req); if (await tooManyFails(ip)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes.' });
+      const b = body(req);
+      if (!process.env.KORA_SETUP_CODE || !eq(sha(b.code || ''), sha(process.env.KORA_SETUP_CODE))) { await noteAttempt(ip, false); return res.status(403).json({ error: 'That setup code is wrong.' }); }
+      if (String(b.password || '').length < 12) return res.status(400).json({ error: 'Use at least 12 characters.' });
+      await setSecret('password_hash', hashPassword(String(b.password))); await setSecret('pw_version', String(now()));
+      await noteAttempt(ip, true); await makeSession(res); await log('warn', 'security', 'Admin password set (first setup)');
+      return res.json({ ok: true });
+    }
+    if (key === 'POST login') {
+      const ip = ipOf(req); if (await tooManyFails(ip)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes.' });
+      const b = body(req); const stored = await secret('password_hash');
+      if (!stored || !checkPassword(String(b.password || ''), stored)) { await noteAttempt(ip, false); return res.status(401).json({ error: 'Wrong password.' }); }
+      const ts = await secret('totp_secret');
+      if (ts && !totpOk(ts, b.code)) { await noteAttempt(ip, false); return res.status(401).json({ error: b.code ? 'That code did not match.' : 'Enter the 6-digit code from your authenticator app.', needCode: true }); }
+      await noteAttempt(ip, true); await makeSession(res); await log('info', 'security', 'Signed in');
+      return res.json({ ok: true });
+    }
+    if (key === 'POST logout') { clearSession(res); return res.json({ ok: true }); }
+
+    if (route.startsWith('worker/')) {
+      const h = await secret('worker_token_hash'); const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      if (!h || !tok || !eq(sha(tok), h)) return res.status(401).json({ error: 'Bad worker token' });
+      const fn = worker[key]; if (!fn) return res.status(404).json({ error: 'No such route' });
+      return res.json(await fn(req, res));
+    }
+
+    const fn = admin[key]; if (!fn) return res.status(404).json({ error: 'No such route' });
+    if (!(await authed(req))) return res.status(401).json({ error: 'Signed out', signedOut: true });
+    if (req.method !== 'GET' && req.headers['x-kora'] !== '1') return res.status(403).json({ error: 'Missing header' }); // blocks cross-site form posts
+    return res.json(await fn(req, res));
+  } catch (e) {
+    const status = e.status || 500;
+    if (status >= 500) console.error('[kora]', key, e.message);
+    return res.status(status).json({ error: status >= 500 ? (e.status === 503 ? e.message : 'Something went wrong. Check Logs.') : e.message });
+  }
+};

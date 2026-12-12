@@ -59,14 +59,45 @@
     }, { passive: true });
   }
 
-  // timeline: drag to scroll on desktop
-  const tl = $('.timeline');
-  if (tl && fine) {
-    let down = false, x0 = 0, s0 = 0;
-    tl.addEventListener('pointerdown', (e) => { down = true; x0 = e.clientX; s0 = tl.scrollLeft; tl.classList.add('drag'); });
-    addEventListener('pointerup', () => { down = false; tl.classList.remove('drag'); });
-    tl.addEventListener('pointermove', (e) => { if (down) { e.preventDefault(); tl.scrollLeft = s0 - (e.clientX - x0); } });
-    tl.addEventListener('wheel', (e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && tl.scrollWidth > tl.clientWidth) { const atEnd = tl.scrollLeft + tl.clientWidth >= tl.scrollWidth - 2, atStart = tl.scrollLeft <= 0; if ((e.deltaY > 0 && !atEnd) || (e.deltaY < 0 && !atStart)) { e.preventDefault(); tl.scrollLeft += e.deltaY; } } }, { passive: false });
+  // story: one moment at a time, advancing on its own. Pauses while hovered, focused, touched, off screen or in a hidden tab.
+  const story = $('[data-story]');
+  if (story) {
+    const slides = $$('.moment', story), stage = $('.story-stage', story), rail = $('.story-rail', story);
+    const count = $('.story-count', story), playBtn = $('.story-btn.play', story);
+    const DUR = 8000; let i = 0, timer = null, userPaused = reduce, hover = false, inView = false, t0 = 0, left = DUR;
+    slides.forEach((s, n) => {
+      s.setAttribute('role', 'group'); s.setAttribute('aria-roledescription', 'slide'); s.setAttribute('aria-label', (n + 1) + ' of ' + slides.length);
+      if (!s.querySelector('img')) { const p = document.createElement('div'); p.className = 'plate'; p.setAttribute('aria-hidden', 'true'); p.innerHTML = '<b>' + String(n + 1).padStart(2, '0') + '</b><i>' + ($('.yr', s)?.textContent || '') + '</i>'; s.prepend(p); }
+      const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-label', ($('.yr', s)?.textContent || '') + ': ' + ($('h3', s)?.textContent || ''));
+      b.innerHTML = '<i></i>'; b.addEventListener('click', () => go(n, true)); rail.append(b);
+    });
+    const dots = $$('button', rail);
+    story.classList.add('js-story'); $('.story-bar', story).hidden = false; story.style.setProperty('--dur', DUR + 'ms');
+    const running = () => !userPaused && !hover && inView && !document.hidden;
+    const schedule = () => { clearTimeout(timer); story.classList.toggle('paused', !running()); if (running()) { t0 = performance.now(); timer = setTimeout(() => go(i + 1), left); } };
+    const halt = () => { if (timer) { clearTimeout(timer); timer = null; left = Math.max(400, left - (performance.now() - t0)); } story.classList.add('paused'); };
+    function go(n, byUser) {
+      const prev = i; i = (n + slides.length) % slides.length;
+      slides.forEach((s, k) => { s.classList.toggle('on', k === i); s.classList.toggle('was', k === prev && k !== i); s.inert = k !== i; });
+      dots.forEach((d, k) => { d.classList.remove('on', 'still'); d.classList.toggle('done', k < i); d.setAttribute('aria-selected', String(k === i)); });
+      void dots[i].offsetWidth; dots[i].classList.add('on'); if (userPaused) dots[i].classList.add('still');
+      if (count) count.textContent = String(i + 1).padStart(2, '0') + ' / ' + String(slides.length).padStart(2, '0');
+      left = DUR; if (byUser && hover) story.classList.add('paused'); schedule();
+    }
+    const setPlay = () => { playBtn.textContent = userPaused ? '▶' : '❚❚'; playBtn.setAttribute('aria-label', userPaused ? 'Play the story' : 'Pause the story'); };
+    playBtn.addEventListener('click', () => { userPaused = !userPaused; setPlay(); dots[i].classList.toggle('still', userPaused); if (!userPaused) { left = DUR; dots[i].classList.remove('on'); void dots[i].offsetWidth; dots[i].classList.add('on'); } schedule(); });
+    $('.story-btn.prev', story).addEventListener('click', () => go(i - 1, true));
+    $('.story-btn.next', story).addEventListener('click', () => go(i + 1, true));
+    if (fine) { stage.addEventListener('pointerenter', () => { hover = true; halt(); }); stage.addEventListener('pointerleave', () => { hover = false; schedule(); }); }
+    story.addEventListener('focusin', () => { hover = true; halt(); }); story.addEventListener('focusout', (e) => { if (!story.contains(e.relatedTarget)) { hover = false; schedule(); } });
+    story.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') go(i + 1, true); if (e.key === 'ArrowLeft') go(i - 1, true); });
+    let sx = null, sy = 0;
+    stage.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') return; sx = e.clientX; sy = e.clientY; hover = true; halt(); });
+    stage.addEventListener('pointerup', (e) => { if (sx === null) return; const dx = e.clientX - sx, dy = e.clientY - sy; sx = null; hover = false; if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) go(i + (dx < 0 ? 1 : -1), true); else schedule(); });
+    stage.addEventListener('pointercancel', () => { sx = null; hover = false; schedule(); });
+    new IntersectionObserver(([e]) => { inView = e.isIntersecting; inView ? schedule() : halt(); }, { threshold: 0.35 }).observe(story);
+    document.addEventListener('visibilitychange', () => (document.hidden ? halt() : schedule()));
+    setPlay(); go(0);
   }
 
   // nav: highlight the section in view
@@ -148,7 +179,7 @@
   }
 
   // speaker kit: copy a bio
-  $('.copy[data-copy]').forEach(b => b.addEventListener('click', async () => {
+  $$('.copy[data-copy]').forEach(b => b.addEventListener('click', async () => {
     const el = $(b.dataset.copy); if (!el) return;
     const text = [...el.querySelectorAll('p')].map(p => p.textContent.trim()).join('\n\n') || el.textContent.trim();
     try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; b.classList.add('done'); setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1800); } catch { /* clipboard blocked */ }

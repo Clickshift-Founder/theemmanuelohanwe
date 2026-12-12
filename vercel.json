@@ -1,1 +1,15 @@
-{ "cleanUrls": true, "headers": [ { "source": "/images/(.*)", "headers": [ { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" } ] } ] }
+{
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/", "has": [{ "type": "host", "value": "indaba.theemmanuelohanwe.com" }], "destination": "/indaba" },
+    { "source": "/:n(1|2|3|4)", "has": [{ "type": "host", "value": "indaba.theemmanuelohanwe.com" }], "destination": "/indaba/:n" },
+    { "source": "/", "has": [{ "type": "host", "value": "kora.theemmanuelohanwe.com" }], "destination": "/kora" },
+    { "source": "/api/kora/:path*", "destination": "/api/kora?route=:path*" }
+  ],
+  "headers": [
+    { "source": "/images/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] },
+    { "source": "/indaba/media/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] },
+    { "source": "/kora(.*)", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }, { "key": "X-Frame-Options", "value": "DENY" }, { "key": "Referrer-Policy", "value": "no-referrer" }, { "key": "Cache-Control", "value": "no-store" }] },
+    { "source": "/api/kora(.*)", "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }, { "key": "Cache-Control", "value": "no-store" }] }
+  ]
+}

@@ -86,21 +86,51 @@ section { padding: clamp(80px, 12vw, 150px) 0; }
 .numbers span { display: block; margin-top: 10px; font-size: 14px; color: var(--muted); line-height: 1.45; }
 @media (min-width: 900px) { .numbers { grid-template-columns: repeat(4, 1fr); } }
 
-/* ── story timeline: vertical on phones, drag-scroll row on desktop */
-.timeline { display: grid; gap: 18px; }
+/* ── story: plays on its own (one moment at a time); without JS it is a plain list */
+.story-stage { display: grid; gap: 18px; }
 .moment { background: var(--card); border: 1px solid var(--line); border-radius: 22px; overflow: hidden; display: grid; }
-.moment img { width: 100%; aspect-ratio: 16/10; object-fit: cover; filter: saturate(.9); transition: transform 1.2s var(--ease); }
-.moment:hover img { transform: scale(1.04); }
+.moment img { width: 100%; aspect-ratio: 16/10; object-fit: cover; filter: saturate(.9); }
+.moment img.art { object-fit: contain; filter: none; }
 .moment .body { padding: 22px 24px 26px; }
 .moment .yr { font: 700 13px var(--sans); letter-spacing: .14em; color: var(--terra); }
 .moment h3 { margin: 8px 0 10px; }
-.moment p { font-size: 15.5px; color: var(--muted); margin: 0; }
+.moment p { font-size: 15.5px; color: var(--muted); margin: 0 0 .8em; }
+.moment .more a { color: var(--terra); font-weight: 700; text-decoration: none; }
+.moment .plate { background: var(--espresso); color: var(--cream); display: grid; place-items: center; aspect-ratio: 16/10; position: relative; overflow: hidden; }
+.moment .plate::before { content: ""; position: absolute; width: 140%; aspect-ratio: 1; left: -20%; top: 55%; border-radius: 50%; border-top: 2px solid rgba(176,137,104,.5); }
+.moment .plate b { font: italic 400 clamp(64px, 12vw, 132px)/1 var(--serif); color: var(--camel); }
+.moment .plate i { position: absolute; left: 22px; bottom: 18px; font: 700 12px var(--sans); letter-spacing: .16em; text-transform: uppercase; font-style: normal; color: rgba(245,239,230,.7); }
+.js-story .story-stage { display: grid; gap: 0; touch-action: pan-y; }
+.js-story .moment { grid-area: 1 / 1; opacity: 0; visibility: hidden; transform: translateX(28px); transition: opacity .7s var(--ease), transform .7s var(--ease), visibility 0s .7s; }
+.js-story .moment.was { transform: translateX(-28px); }
+.js-story .moment.on { opacity: 1; visibility: visible; transform: none; transition: opacity .7s var(--ease), transform .7s var(--ease), visibility 0s; }
+.js-story .moment.on img { animation: drift 9s linear forwards; }
+@keyframes drift { from { transform: scale(1.06); } to { transform: none; } }
+.story-bar { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.story-bar[hidden] { display: none; }
+.story-btn { flex: none; width: 44px; height: 44px; border-radius: 50%; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); font-size: 16px; cursor: pointer; transition: background .3s, color .3s, border-color .3s; }
+.story-btn:hover, .story-btn:focus-visible { background: var(--espresso); color: var(--cream); border-color: var(--espresso); }
+.story-btn.play { font-size: 12px; letter-spacing: -1px; }
+.story-rail { flex: 1; display: flex; gap: 4px; min-width: 0; }
+.story-rail button { flex: 1; height: 44px; padding: 0; border: 0; background: none; cursor: pointer; position: relative; min-width: 0; }
+.story-rail button::before, .story-rail button i { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 4px; background: var(--line); }
+.story-rail button i { right: auto; width: 0; background: var(--terra); }
+.story-rail button.done i { width: 100%; }
+.story-rail button.on i { animation: fill var(--dur, 8s) linear forwards; }
+.story.paused .story-rail button.on i { animation-play-state: paused; }
+.story-rail button.on.still i { animation: none; width: 100%; }
+@keyframes fill { to { width: 100%; } }
+.story-count { flex: none; font: 700 13px var(--sans); color: var(--muted); min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
+@media (max-width: 599px) { .story-count { display: none; } .story-bar { gap: 6px; } }
 @media (min-width: 900px) {
-  .timeline { grid-auto-flow: column; grid-auto-columns: 380px; overflow-x: auto; padding-bottom: 18px; scroll-snap-type: x proximity; cursor: grab; scrollbar-width: thin; scrollbar-color: var(--camel) transparent; }
-  .timeline.drag { cursor: grabbing; scroll-snap-type: none; }
-  .moment { scroll-snap-align: start; }
-  .timeline-wrap { margin-right: calc((100vw - min(100vw, var(--max))) / -2 - var(--pad)); }
+  .moment { grid-template-columns: 1.05fr 1fr; align-items: stretch; }
+  .moment img, .moment .plate { aspect-ratio: auto; height: 100%; min-height: 380px; }
+  .moment .body { padding: clamp(32px, 4vw, 56px); align-self: center; }
+  .moment h3 { font-size: clamp(28px, 3vw, 40px); margin: 12px 0 16px; }
+  .moment p { font-size: 17.5px; }
+  .story:not(.js-story) .story-stage { gap: 24px; }
 }
+@media (prefers-reduced-motion: reduce) { .js-story .moment, .js-story .moment.on { transition: none; transform: none; } .js-story .moment.on img { animation: none; } }
 
 /* ── ventures */
 .ventures { display: grid; gap: 22px; }
@@ -332,3 +362,12 @@ main:not(:has(.contact)) + .site-foot .wrap { border-top: 0; }
 .trust span { font-size: 14.5px; color: var(--muted, #6b5d52); line-height: 1.5; }
 @media (min-width: 720px) { .trust { grid-template-columns: repeat(2, 1fr); } }
 @media (min-width: 1080px) { .trust { grid-template-columns: repeat(4, 1fr); } }
+
+/* ── flyer wall: past stages slide by on their own; pause on hover */
+.flyer-wall { overflow: hidden; margin-top: 30px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
+.fw-track { display: flex; gap: 14px; width: max-content; animation: slide 60s linear infinite; }
+.fw-track img { height: clamp(180px, 26vw, 260px); width: auto; border-radius: 14px; border: 1px solid var(--line); }
+.flyer-wall:hover .fw-track { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .fw-track { animation: none; } .flyer-wall { overflow-x: auto; } }
+.feature-video { margin: 0; }
+.feature-video video { width: 100%; aspect-ratio: 16/9; border-radius: 18px; background: var(--espresso); display: block; }
