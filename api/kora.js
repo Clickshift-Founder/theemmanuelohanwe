@@ -2,7 +2,7 @@
 // The droplet opens no ports: its worker calls OUT to these /api/kora/worker/* routes with a bearer token.
 //
 // Env (Vercel → Settings → Environment Variables), never in the repo:
-//   KORA_DATABASE_URL   Neon Postgres connection string (Vercel → Storage → Neon, or neon.tech)
+//   KORA_DATABASE_URL   Neon Postgres connection string (or DATABASE_URL, which Vercel → Storage → Neon sets for you)
 //   KORA_SETUP_CODE     a long random phrase, used once to set the admin password (then it can be removed)
 // Everything else (session key, password hash, two-step secret, worker token hash) is created by the app and kept in kora_secrets.
 // Times are BIGINT epoch ms. Every row carries `source` ('admin' | 'kora' | 'telegram').
@@ -12,7 +12,7 @@ const { neon } = require('@neondatabase/serverless');
 
 let _sql = null;
 const db = () => {
-  if (!_sql) { if (!process.env.KORA_DATABASE_URL) throw Object.assign(new Error('KORA_DATABASE_URL is not set'), { status: 503 }); _sql = neon(process.env.KORA_DATABASE_URL); }
+  if (!_sql) { const url = process.env.KORA_DATABASE_URL || process.env.DATABASE_URL; if (!url) throw Object.assign(new Error('The database is not connected yet (KORA_DATABASE_URL or DATABASE_URL)'), { status: 503 }); _sql = neon(url); }
   return _sql;
 };
 const q = async (text, params = []) => { const s = db(); return s.query ? s.query(text, params) : s(text, params); };
