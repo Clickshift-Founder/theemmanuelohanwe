@@ -59,7 +59,7 @@ const E = [
     n: 3, label: 'Indaba 3.0', date: 'Friday, 1 October 2021', short: '1 Oct 2021', time: '4 pm to 6 pm WAT',
     theme: 'Playing the Mastery Game in the Final Lap',
     lede: 'Three speakers, one roof, two hours: for anyone who had to restart after the pandemic.',
-    chips: ['Free', '3 speakers, 1 roof, 2 hours', 'Entrepreneurship · Development · Job market', 'Stay ahead and give back'],
+    chips: ['Online', 'Free', '3 speakers, 1 roof, 2 hours', 'Entrepreneurship · Development · Job market', 'Stay ahead and give back'],
     flyer: '/images/indaba-3.webp', flyerAlt: 'Indaba 3.0 flyer: Playing the Mastery Game in the Final Lap, 1 October 2021, 4 pm to 6 pm',
     before: [
       'Globally, nations are still grappling with the aftereffect of the 2020 lockdown and the evolving nature of the COVID variants. Young people are at the receiving end: running insolvent, mortgaging their assets, declaring bankruptcy, losing jobs, abandoning their impact projects. For an emerging economy like Nigeria, it calls for resilient, concerted efforts.',
@@ -123,7 +123,7 @@ const E = [
     ],
     media: [{ img: '/indaba/media/i4-volunteers.webp', alt: 'Indaba 4.0 volunteer team leads', cap: 'The Indaba 4.0 volunteer team leads', tall: true }],
     video: { src: '/indaba/media/indaba-4.mp4', poster: '/indaba/media/indaba-4-poster.jpg', cap: 'Indaba 4.0, the opening film (1 minute)' },
-    partners: ['JetPaz', 'US Embassy in Nigeria', 'Impact Toolbox', 'Brainiac Designs', 'DO'],
+    partners: ['JetPaz', 'US Embassy in Nigeria', 'Impact Toolbox', 'Brainiac Designs', 'DO Take Action'],
   },
 ];
 
