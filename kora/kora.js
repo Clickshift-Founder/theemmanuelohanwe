@@ -99,14 +99,14 @@
   };
 
   function postCard(p, mode) {
-    const media = (Array.isArray(p.media) ? p.media : []).filter((m) => m && /^https:\/\//.test(m.url || ''));
+    const media = (Array.isArray(p.media) ? p.media : []).filter((m) => m && (/^https:\/\//.test(m.url || '') || /^\/api\/kora\/media\?id=\d+$/.test(m.url || '')));
     const s = p.status;
     return `<article class="card post" data-id="${p.id}">
       <div class="meta"><span class="pill terra">${esc(PNAME[p.platform] || p.platform)}</span><span class="pill">${esc(SNAME[p.series] || p.series)}</span><span class="pill">${esc(p.format)}</span>
         <span class="small muted">#${p.id} · ${p.source === 'admin' ? 'written by you' : 'by Kora'} · ${ago(p.created_at)}</span></div>
       ${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
       <div class="text" data-text>${esc(p.body)}</div>
-      ${media.length ? `<div class="media">${media.map((m) => /\.(mp4|webm)(\?|$)/i.test(m.url) ? `<video src="${esc(m.url)}" controls preload="none"></video>` : `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(m.url)}" alt="${esc(m.alt || '')}" loading="lazy"></a>`).join('')}</div>` : ''}
+      ${media.length ? `<div class="media">${media.map((m) => (m.kind === 'video' || /\.(mp4|webm)(\?|$)/i.test(m.url)) ? `<video src="${esc(m.url)}" controls preload="none"></video>` : `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(m.url)}" alt="${esc(m.alt || '')}" loading="lazy"></a>`).join('')}</div>` : ''}
       ${p.note ? `<p class="note">Kora’s note: ${esc(p.note)}</p>` : ''}
       ${p.error ? `<p class="error">${esc(p.error)}</p>` : ''}
       ${s === 'approved' ? `<p class="small muted">Goes out ${p.scheduled_for ? fmtT(p.scheduled_for) : 'at the next free time'}${p.platform !== 'linkedin' ? ' (if this platform is set to post on its own; otherwise post it by hand and mark it posted)' : ''}.</p>` : ''}

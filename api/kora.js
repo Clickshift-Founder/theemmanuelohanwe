@@ -21,6 +21,8 @@ const now = () => Date.now();
 
 const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
 const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'sunday', 'other'];
+const FORMATS = ['text', 'image', 'carousel', 'video', 'thread'];
+const MEDIA_MIME = ['image/png', 'image/jpeg', 'image/webp', 'video/mp4'];
 const STATUSES = ['draft', 'approved', 'posting', 'published', 'skipped', 'failed'];
 const DEFAULT_SETTINGS = {
   paused: false,
@@ -67,6 +69,8 @@ const ensure = () => ready || (ready = (async () => {
     `CREATE TABLE IF NOT EXISTS kora_heartbeats (worker TEXT PRIMARY KEY, at BIGINT NOT NULL, version TEXT, info JSONB, source TEXT NOT NULL DEFAULT 'kora')`,
     `CREATE TABLE IF NOT EXISTS kora_ideas (id BIGSERIAL PRIMARY KEY, text TEXT NOT NULL, tags TEXT, series TEXT, used_at BIGINT, used_post_id BIGINT, source TEXT NOT NULL DEFAULT 'admin',
       created_at BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS kora_media (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'image', mime TEXT NOT NULL, bytes INT NOT NULL, data TEXT NOT NULL,
+      created_at BIGINT NOT NULL, source TEXT NOT NULL DEFAULT 'kora')`,
     `CREATE TABLE IF NOT EXISTS kora_login_attempts (id BIGSERIAL PRIMARY KEY, ip TEXT NOT NULL, at BIGINT NOT NULL, ok BOOLEAN NOT NULL)`,
   ];
   for (const s of stmts) await q(s);
@@ -184,7 +188,7 @@ const admin = {
     const b = body(req); const text = str(b.body, 6000) || '';
     if (text.trim().length < 3) throw Object.assign(new Error('Write the post first.'), { status: 400 });
     const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, media, status, note, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,'admin',$8,$8) RETURNING id`,
-      [pick(b.platform, PLATFORMS, 'linkedin'), pick(b.series, SERIES, 'other'), pick(b.format, ['text', 'image', 'carousel', 'video', 'thread'], 'text'), str(b.title, 200), text, JSON.stringify(Array.isArray(b.media) ? b.media.slice(0, 10) : []), str(b.note, 500), now()]);
+      [pick(b.platform, PLATFORMS, 'linkedin'), pick(b.series, SERIES, 'other'), pick(b.format, FORMATS, 'text'), str(b.title, 200), text, JSON.stringify(Array.isArray(b.media) ? b.media.slice(0, 10) : []), str(b.note, 500), now()]);
     await log('info', 'queue', `Draft #${r.id} written in the admin`);
     return { id: r.id };
   },
@@ -318,13 +322,18 @@ const worker = {
     }
     const ideas = await q(`SELECT id, text, tags, series FROM kora_ideas WHERE used_at IS NULL ORDER BY id LIMIT 30`);
     const drafts = await one(`SELECT count(*)::int AS n FROM kora_posts WHERE status='draft'`);
-    return { settings, commands, due, ideas, waitingDrafts: drafts?.n || 0, now: t };
+    // what Kora wrote lately and how it did, so new drafts do not repeat and can learn from real numbers
+    const recent = await q(`SELECT p.id, p.platform, p.series, p.format, p.status, LEFT(p.body, 400) AS body, p.created_at, p.published_at, p.approved_via, p.source,
+        m.impressions, COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements, m.post_id IS NOT NULL AS has_numbers
+      FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
+      WHERE p.created_at > $1 ORDER BY p.id DESC LIMIT 40`, [t - 45 * 86400e3]);
+    return { settings, commands, due, ideas, recent, waitingDrafts: drafts?.n || 0, now: t };
   },
   'POST worker/drafts': async (req) => {
     const list = (Array.isArray(body(req).drafts) ? body(req).drafts : []).slice(0, 20); const ids = []; const t = now();
     for (const d of list) {
       const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, media, status, note, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,'kora',$8,$8) RETURNING id`,
-        [pick(d.platform, PLATFORMS, 'linkedin'), pick(d.series, SERIES, 'other'), pick(d.format, ['text', 'image', 'carousel', 'video', 'thread'], 'text'), str(d.title, 200), str(d.body, 6000) || '', JSON.stringify(Array.isArray(d.media) ? d.media.slice(0, 10) : []), str(d.note, 500), t]);
+        [pick(d.platform, PLATFORMS, 'linkedin'), pick(d.series, SERIES, 'other'), pick(d.format, FORMATS, 'text'), str(d.title, 200), str(d.body, 6000) || '', JSON.stringify(Array.isArray(d.media) ? d.media.slice(0, 10) : []), str(d.note, 500), t]);
       ids.push(r.id);
       if (int(d.idea_id)) await q(`UPDATE kora_ideas SET used_at=$2, used_post_id=$3 WHERE id=$1`, [int(d.idea_id), t, r.id]);
     }
@@ -351,6 +360,20 @@ const worker = {
     for (const l of (Array.isArray(body(req).logs) ? body(req).logs : []).slice(0, 100))
       await q(`INSERT INTO kora_logs (at, level, scope, message, data, source) VALUES ($1,$2,$3,$4,$5,'kora')`, [int(l.at) || now(), pick(l.level, ['info', 'warn', 'error'], 'info'), str(l.scope, 40) || 'kora', str(l.message, 2000) || '', l.data ? JSON.stringify(l.data).slice(0, 8000) : null]);
     return { ok: true };
+  },
+  'POST worker/media': async (req) => { // a rendered image or video, kept so it can be previewed in the control room
+    const b = body(req); const mime = pick(b.mime, MEDIA_MIME, null); const data = String(b.data || '');
+    if (!mime || !/^[A-Za-z0-9+/=]+$/.test(data)) throw Object.assign(new Error('Bad media'), { status: 400 });
+    const bytes = Math.floor(data.length * 3 / 4); if (bytes > 3.2e6) throw Object.assign(new Error('Too large for a preview'), { status: 413 });
+    const r = await one(`INSERT INTO kora_media (kind, mime, bytes, data, created_at) VALUES ($1,$2,$3,$4,$5) RETURNING id`, [mime.startsWith('video') ? 'video' : 'image', mime, bytes, data, now()]);
+    return { id: r.id, url: `/api/kora/media?id=${r.id}` };
+  },
+  'POST worker/decision': async (req) => { // Emmanuel approved, skipped or rewrote a draft from Telegram
+    const b = body(req); const action = pick(b.action, ['approve', 'skip', 'edit'], null); const id = int(b.id);
+    if (!action || !id) throw Object.assign(new Error('Bad decision'), { status: 400 });
+    const out = await admin['PATCH post']({ body: { id, action, body: action === 'edit' ? b.body : undefined } });
+    if (action === 'approve') await q(`UPDATE kora_posts SET approved_via='telegram' WHERE id=$1`, [id]);
+    return out;
   },
   'POST worker/command': async (req) => {
     const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4 WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]);
@@ -389,6 +412,14 @@ module.exports = async (req, res) => {
     }
     if (key === 'POST logout') { clearSession(res); return res.json({ ok: true }); }
 
+    if (key === 'GET media' || key === 'GET worker/media') {
+      const okWorker = key === 'GET worker/media' && await (async () => { const h = await secret('worker_token_hash'); const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''); return !!(h && tok && eq(sha(tok), h)); })();
+      if (!okWorker && !(await authed(req))) return res.status(401).json({ error: 'Signed out', signedOut: true });
+      const m = await one(`SELECT mime, data FROM kora_media WHERE id=$1`, [int(req.query.id)]);
+      if (!m) return res.status(404).json({ error: 'No such media' });
+      res.setHeader('Content-Type', m.mime); res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.status(200).send(Buffer.from(m.data, 'base64'));
+    }
     if (route.startsWith('worker/')) {
       const h = await secret('worker_token_hash'); const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
       if (!h || !tok || !eq(sha(tok), h)) return res.status(401).json({ error: 'Bad worker token' });
