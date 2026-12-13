@@ -266,7 +266,7 @@ const admin = {
     return { settings: await getSettings() };
   },
   'POST command': async (req) => {
-    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library'], null);
+    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library', 'send_drafts', 'make_visual'], null);
     if (!cmd) throw Object.assign(new Error('Unknown command'), { status: 400 });
     const r = await one(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ($1,$2,$3,'admin') RETURNING id`, [cmd, JSON.stringify(b.args || {}), now()]);
     await log('info', 'controls', `Command queued: ${cmd}`); return { id: r.id };
@@ -374,6 +374,17 @@ const worker = {
     const out = await admin['PATCH post']({ body: { id, action, body: action === 'edit' ? b.body : undefined } });
     if (action === 'approve') await q(`UPDATE kora_posts SET approved_via='telegram' WHERE id=$1`, [id]);
     return out;
+  },
+  'POST worker/waiting': async (req) => { // drafts waiting for approval (all, or the ids asked for), for Telegram and for visuals
+    const ids = (Array.isArray(body(req).ids) ? body(req).ids : []).map(int).filter(Boolean).slice(0, 20);
+    return { posts: await q(`SELECT id, platform, series, format, title, body, note, media, status FROM kora_posts WHERE ${ids.length ? 'id = ANY($1)' : "status='draft' AND $1::bigint[] IS NOT NULL"} ORDER BY id LIMIT 20`, [ids]) };
+  },
+  'POST worker/post-media': async (req) => { // a visual added to an existing draft
+    const b = body(req); const id = int(b.id);
+    const r = await one(`UPDATE kora_posts SET format=$2, media=$3, updated_at=$4 WHERE id=$1 AND status IN ('draft','approved','failed') RETURNING id`,
+      [id, pick(b.format, FORMATS, 'image'), JSON.stringify(Array.isArray(b.media) ? b.media.slice(0, 10) : []), now()]);
+    if (!r) throw Object.assign(new Error('That post can no longer change.'), { status: 409 });
+    await log('info', 'media', `#${id} now has a ${b.format}`, null, 'kora'); return { ok: true };
   },
   'POST worker/command': async (req) => {
     const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4 WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]);

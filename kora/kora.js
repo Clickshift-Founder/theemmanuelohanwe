@@ -43,18 +43,52 @@
   }
 
   // ── shell
-  const TABS = [['today', 'Today'], ['queue', 'Approve'], ['published', 'Published'], ['results', 'Results'], ['ideas', 'Ideas'], ['controls', 'Controls'], ['accounts', 'Accounts'], ['logs', 'Logs'], ['security', 'Security']];
+  // [key, label, on the phone's bottom bar?]. Phones: 4 main sections + More. Laptops: everything in the side menu.
+  const TABS = [['today', 'Today', 1], ['queue', 'Approve', 1], ['published', 'Published', 1], ['results', 'Results', 1], ['ideas', 'Ideas'], ['controls', 'Controls'], ['accounts', 'Accounts'], ['logs', 'Logs'], ['security', 'Security']];
+  const svg = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const ICON = {
+    today: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+    queue: svg('<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>'),
+    published: svg('<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>'),
+    results: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+    ideas: svg('<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>'),
+    controls: svg('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
+    accounts: svg('<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'),
+    logs: svg('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
+    security: svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+    more: svg('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>'),
+  };
+  const tabBtn = ([k, l, p]) => `<button type="button" data-tab="${k}" class="${p ? 'p' : 's'}"><span class="ic">${ICON[k]}</span><span class="lb">${l}</span>${k === 'queue' ? '<span class="count" hidden></span>' : ''}</button>`;
   let tab = (location.hash.slice(1) || 'today'); let drafts = 0;
+  // Show / hide on every password field, wherever it is drawn.
+  const eyes = (root) => root.querySelectorAll('input[type="password"]:not([data-eye])').forEach((inp) => {
+    inp.dataset.eye = '1'; const wrap = document.createElement('span'); wrap.className = 'pwwrap'; inp.replaceWith(wrap); wrap.append(inp);
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'eye'; b.setAttribute('aria-label', 'Show password'); b.textContent = 'Show';
+    b.addEventListener('click', () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); inp.focus({ preventScroll: true }); });
+    wrap.append(b);
+  });
+  new MutationObserver(() => eyes(document)).observe(document.getElementById('app'), { childList: true, subtree: true });
+
   function shell() {
-    app.innerHTML = `<header class="top"><div class="bar"><div class="brand"><img src="/images/eo-monogram.png" alt=""><b>Kora</b></div><span class="pulse" id="pulse"><span class="dot"></span>Checking…</span></div>
-      <nav class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}${k === 'queue' ? '<span class="count" id="qcount" hidden></span>' : ''}</button>`).join('')}</nav></header><main id="view"></main>`;
-    app.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
+    app.innerHTML = `<header class="top"><div class="bar"><div class="brand"><img src="/images/eo-monogram.png" alt=""><b>Kora</b></div><h1 class="ptitle" id="ptitle"></h1><span class="pulse" id="pulse"><span class="dot"></span>Checking…</span></div></header>
+      <nav class="tabs" aria-label="Sections"><div class="brand side-brand"><img src="/images/eo-monogram.png" alt=""><b>Kora</b></div>${TABS.map(tabBtn).join('')}
+        <button type="button" class="more" id="more" aria-expanded="false" aria-controls="sheet"><span class="ic">${ICON.more}</span><span class="lb">More</span></button></nav>
+      <div class="sheet" id="sheet" hidden><div class="sheet-in">${TABS.filter((x) => !x[2]).map(tabBtn).join('')}</div></div>
+      <main id="view"></main>`;
+    app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
+    const more = app.querySelector('#more'), sheet = app.querySelector('#sheet');
+    more.addEventListener('click', () => { const open = sheet.hidden; sheet.hidden = !open; more.setAttribute('aria-expanded', String(open)); });
+    sheet.addEventListener('click', (e) => { if (e.target === sheet) { sheet.hidden = true; more.setAttribute('aria-expanded', 'false'); } });
     go(TABS.some(([k]) => k === tab) ? tab : 'today');
     api('overview').then((o) => { setPulse(o.heartbeat, o.settings.paused); setCount(o.counts.draft || 0); }).catch(() => {});
   }
   function go(t) {
     tab = t; history.replaceState(null, '', '#' + t);
-    app.querySelectorAll('.tabs button').forEach((b) => { b.setAttribute('aria-selected', String(b.dataset.tab === t)); if (b.dataset.tab === t) b.scrollIntoView({ block: 'nearest', inline: 'center' }); });
+    app.querySelectorAll('[data-tab]').forEach((b) => { if (b.dataset.tab === t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    const secondary = !TABS.find((x) => x[0] === t)?.[2]; const more = app.querySelector('#more'); if (more) { more.classList.toggle('on', secondary); more.setAttribute('aria-expanded', 'false'); }
+    const sheet = app.querySelector('#sheet'); if (sheet) sheet.hidden = true;
+    const pt = document.getElementById('ptitle'); if (pt) pt.textContent = TABS.find((x) => x[0] === t)?.[1] || '';
+    window.scrollTo(0, 0);
     const v = document.getElementById('view'); v.innerHTML = '<p class="empty">Loading…</p>';
     VIEWS[t](v).catch((e) => { if (e.message !== 'Signed out') v.innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; });
   }
@@ -64,7 +98,7 @@
     const [cls, txt] = paused ? ['warn', 'Paused'] : age < 5 * 60e3 ? ['ok', 'Kora is running'] : age < 60 * 60e3 ? ['warn', 'Last seen ' + ago(last)] : last ? ['bad', 'Offline since ' + ago(last)] : ['bad', 'Worker not connected'];
     el.innerHTML = `<span class="dot ${cls}"></span>${esc(txt)}`;
   }
-  const setCount = (n) => { drafts = n; const c = document.getElementById('qcount'); if (c) { c.hidden = !n; c.textContent = n; } };
+  const setCount = (n) => { drafts = n; document.querySelectorAll('.tabs .count').forEach((c) => { c.hidden = !n; c.textContent = n; }); };
 
   // ── views
   const VIEWS = {};
@@ -85,7 +119,7 @@
           <button class="btn ${o.settings.paused ? 'terra' : 'danger'}" id="pz">${o.settings.paused ? 'Resume' : 'Pause all'}</button></div></div>
         <div class="card"><h2>Do something now</h2><div class="row">
           <button class="btn ghost" data-cmd="draft_now">Draft now</button><button class="btn ghost" data-cmd="refresh_metrics">Refresh numbers</button>
-          <button class="btn ghost" data-cmd="check_accounts">Check accounts</button><button class="btn ghost" data-cmd="telegram_test">Test Telegram</button></div>
+          <button class="btn ghost" data-cmd="check_accounts">Check accounts</button><button class="btn ghost" data-cmd="telegram_test">Test Telegram</button><button class="btn ghost" data-cmd="send_drafts">Send drafts to Telegram</button></div>
           <p class="muted small" style="margin:10px 0 0">The worker picks these up on its next check-in.</p></div>
       </div>
       <div class="grid2">
@@ -119,6 +153,7 @@
         ${s === 'approved' ? `<button class="btn ghost" data-act="unapprove">Back to drafts</button>` : ''}
         ${['draft', 'approved', 'failed'].includes(s) ? `<button class="btn ghost" data-act="mark">I posted it by hand</button><button class="btn danger" data-act="skip">Skip</button>` : ''}
         ${['draft', 'approved'].includes(s) ? `<button class="btn ghost" data-act="copy">Copy text</button>` : ''}
+        ${['draft', 'approved', 'failed'].includes(s) && p.platform !== 'x' ? `<button class="btn ghost" data-act="visual">${(p.media || []).length ? 'New visual' : 'Add a visual'}</button>` : ''}
       </div>
     </article>`;
   }
@@ -131,6 +166,7 @@
         if (a === 'approve') return patch({ action: 'approve' }, 'Approved. It gets the next free time.');
         if (a === 'post_now') { if (confirmInline(b, 'Tap again to post now')) return patch({ action: 'post_now' }, 'Approved to go out on the next check-in'); return; }
         if (a === 'skip') { if (confirmInline(b, 'Tap again to skip')) return patch({ action: 'skip' }, 'Skipped'); return; }
+        if (a === 'visual') { b.disabled = true; try { await api('command', { method: 'POST', body: { command: 'make_visual', args: { post_id: p.id } } }); toast('Kora is making it. It appears here in a minute or two.'); } catch (e) { toast(e.message, true); b.disabled = false; } return; }
         if (a === 'unapprove') return patch({ action: 'unapprove' }, 'Back in drafts');
         if (a === 'copy') { try { await navigator.clipboard.writeText(p.body); toast('Copied'); } catch { toast('Copy blocked by the browser', true); } return; }
         if (a === 'numbers') { const d = {}; el.querySelectorAll('.nums input').forEach((i) => (d[i.name] = i.value)); try { await api('metrics', { method: 'POST', body: { post_id: p.id, ...d } }); toast('Numbers saved'); } catch (e) { toast(e.message, true); } return; }

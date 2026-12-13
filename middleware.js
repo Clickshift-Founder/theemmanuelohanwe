@@ -1,10 +1,21 @@
-// Runs before Vercel serves files, so the subdomains' front pages are not shadowed by index.html.
-// kora.theemmanuelohanwe.com/ → /kora (control room), indaba.theemmanuelohanwe.com/ → /indaba. Every other path passes through.
-export const config = { matcher: '/' };
+// Vercel routing middleware.
+// 1. The project's own vercel.app addresses (production and main-branch aliases) redirect to www.theemmanuelohanwe.com,
+//    so a visitor never lands on, or stays on, a vercel.app address. Preview deployments (random names) are left alone.
+// 2. On the subdomains, the front page is served from the right file (index.html would otherwise win over a rewrite):
+//    kora.theemmanuelohanwe.com/ → /kora (control room), indaba.theemmanuelohanwe.com/ → /indaba.
+export const config = { matcher: ['/((?!api/|_vercel/).*)'] };
+
+const ALIASES = /^theemmanuelohanwe(-git-main)?(-clickshift-founders-projects)?\.vercel\.app$/;
 
 export default function middleware(request) {
-  const host = (request.headers.get('host') || '').toLowerCase();
-  const page = host.startsWith('kora.') ? '/kora' : host.startsWith('indaba.') ? '/indaba' : null;
-  if (!page) return new Response(null, { headers: { 'x-middleware-next': '1' } });
-  return new Response(null, { headers: { 'x-middleware-rewrite': new URL(page, request.url).toString() } });
+  const url = new URL(request.url);
+  const host = (request.headers.get('host') || url.host).toLowerCase();
+  if (ALIASES.test(host)) {
+    return new Response(null, { status: 308, headers: { Location: `https://www.theemmanuelohanwe.com${url.pathname}${url.search}` } });
+  }
+  if (url.pathname === '/') {
+    const page = host.startsWith('kora.') ? '/kora' : host.startsWith('indaba.') ? '/indaba' : null;
+    if (page) return new Response(null, { headers: { 'x-middleware-rewrite': new URL(page, request.url).toString() } });
+  }
+  return new Response(null, { headers: { 'x-middleware-next': '1' } });
 }
