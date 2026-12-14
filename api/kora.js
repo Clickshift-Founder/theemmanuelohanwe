@@ -271,6 +271,12 @@ const admin = {
     const r = await one(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ($1,$2,$3,'admin') RETURNING id`, [cmd, JSON.stringify(b.args || {}), now()]);
     await log('info', 'controls', `Command queued: ${cmd}`); return { id: r.id };
   },
+  // One command's progress, so the page can wait for "Add a visual" and show the result or the reason it failed.
+  'GET command': async (req) => {
+    const c = await one(`SELECT id, command, status, result, created_at, taken_at, done_at FROM kora_commands WHERE id = $1`, [int(req.query.id)]);
+    if (!c) throw Object.assign(new Error('Not found'), { status: 404 });
+    return { command: c };
+  },
   'GET ideas': async () => ({ ideas: await q(`SELECT * FROM kora_ideas ORDER BY (used_at IS NOT NULL), id DESC LIMIT 200`) }),
   'POST ideas': async (req) => {
     const b = body(req); const text = str(b.text, 4000) || '';

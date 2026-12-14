@@ -140,7 +140,8 @@
         <span class="small muted">#${p.id} · ${p.source === 'admin' ? 'written by you' : 'by Kora'} · ${ago(p.created_at)}</span></div>
       ${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
       <div class="text" data-text>${esc(p.body)}</div>
-      ${media.length ? `<div class="media">${media.map((m) => (m.kind === 'video' || /\.(mp4|webm)(\?|$)/i.test(m.url)) ? `<video src="${esc(m.url)}" controls preload="none"></video>` : `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(m.url)}" alt="${esc(m.alt || '')}" loading="lazy"></a>`).join('')}</div>` : ''}
+      ${!media.length && ['draft', 'approved', 'failed'].includes(s) && p.platform !== 'x' ? `<div class="media empty" data-visual-slot><span>No picture or video yet. Tap <b>Add a visual</b> and Kora makes one for this post.</span></div>` : ''}
+      ${media.length ? `<div class="media" data-visual-slot>${media.map((m) => (m.kind === 'video' || /\.(mp4|webm)(\?|$)/i.test(m.url)) ? `<video src="${esc(m.url)}" controls preload="none"></video>` : `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(m.url)}" alt="${esc(m.alt || '')}" loading="lazy"></a>`).join('')}</div>` : ''}
       ${p.note ? `<p class="note">Kora’s note: ${esc(p.note)}</p>` : ''}
       ${p.error ? `<p class="error">${esc(p.error)}</p>` : ''}
       ${s === 'approved' ? `<p class="small muted">Goes out ${p.scheduled_for ? fmtT(p.scheduled_for) : 'at the next free time'}${p.platform !== 'linkedin' ? ' (if this platform is set to post on its own; otherwise post it by hand and mark it posted)' : ''}.</p>` : ''}
@@ -166,7 +167,31 @@
         if (a === 'approve') return patch({ action: 'approve' }, 'Approved. It gets the next free time.');
         if (a === 'post_now') { if (confirmInline(b, 'Tap again to post now')) return patch({ action: 'post_now' }, 'Approved to go out on the next check-in'); return; }
         if (a === 'skip') { if (confirmInline(b, 'Tap again to skip')) return patch({ action: 'skip' }, 'Skipped'); return; }
-        if (a === 'visual') { b.disabled = true; try { await api('command', { method: 'POST', body: { command: 'make_visual', args: { post_id: p.id } } }); toast('Kora is making it. It appears here in a minute or two.'); } catch (e) { toast(e.message, true); b.disabled = false; } return; }
+        if (a === 'visual') {
+          b.disabled = true;
+          let slot = el.querySelector('[data-visual-slot]');
+          if (!slot) { slot = document.createElement('div'); slot.dataset.visualSlot = ''; el.querySelector('[data-text]').after(slot); }
+          slot.className = 'media empty working';
+          const say = (h) => { slot.innerHTML = '<span>' + h + '</span>'; };
+          say('Kora is making the visual… this takes a minute or two. You can leave this page.');
+          let id;
+          try { id = (await api('command', { method: 'POST', body: { command: 'make_visual', args: { post_id: p.id } } })).id; }
+          catch (e) { say('Couldn’t ask Kora: ' + esc(e.message)); slot.className = 'media empty bad'; b.disabled = false; return; }
+          const started = Date.now();
+          const tick = async () => {
+            if (!document.body.contains(el)) return;   // page changed
+            let c = null; try { c = (await api('command?id=' + id)).command; } catch { /* try again */ }
+            const secs = Math.round((Date.now() - started) / 1000);
+            if (c?.status === 'done') { toast('Visual ready'); reload(); return; }
+            if (c?.status === 'failed') { slot.className = 'media empty bad'; say('Kora couldn’t make it: ' + esc(c.result || 'no reason given') + (/not built|unknown command/i.test(c.result || '') ? '<br>The worker on the server is an older version. Update it (see the README), then try again.' : '')); b.disabled = false; return; }
+            if (c?.status === 'queued' && secs > 90) say('Still waiting for the worker to pick this up (' + secs + ' s). It checks in every minute; if this goes on, look at “Last check-in” on Today, the worker may be stopped.');
+            else if (c?.status === 'taken') say('Kora is drawing it… (' + secs + ' s)');
+            if (secs > 600) { slot.className = 'media empty bad'; say('No answer after 10 minutes. Check the worker logs on the server.'); b.disabled = false; return; }
+            setTimeout(tick, 5000);
+          };
+          setTimeout(tick, 4000);
+          return;
+        }
         if (a === 'unapprove') return patch({ action: 'unapprove' }, 'Back in drafts');
         if (a === 'copy') { try { await navigator.clipboard.writeText(p.body); toast('Copied'); } catch { toast('Copy blocked by the browser', true); } return; }
         if (a === 'numbers') { const d = {}; el.querySelectorAll('.nums input').forEach((i) => (d[i.name] = i.value)); try { await api('metrics', { method: 'POST', body: { post_id: p.id, ...d } }); toast('Numbers saved'); } catch (e) { toast(e.message, true); } return; }
