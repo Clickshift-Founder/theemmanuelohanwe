@@ -69,7 +69,19 @@
   });
   new MutationObserver(() => eyes(document)).observe(document.getElementById('app'), { childList: true, subtree: true });
 
+  // Back from TikTok's consent page: hand the one-time code to the worker (it swaps it for tokens with the secret).
+  async function tiktokCallback() {
+    if (location.pathname !== '/tiktok/callback') return;
+    const p = new URLSearchParams(location.search); const want = sessionStorage.getItem('kora_tt_state');
+    history.replaceState(null, '', '/'); sessionStorage.removeItem('kora_tt_state');
+    if (p.get('error')) return toast('TikTok said: ' + (p.get('error_description') || p.get('error')), true);
+    if (!p.get('code') || !want || p.get('state') !== want) return toast('That TikTok sign-in did not match. Press Connect TikTok again.', true);
+    try { await api('command', { method: 'POST', body: { command: 'tiktok_connect', args: { code: p.get('code') } } }); toast('TikTok approved. Kora finishes connecting within a minute (see Recent commands).'); }
+    catch (e) { toast(e.message, true); }
+  }
+
   function shell() {
+    tiktokCallback();
     app.innerHTML = `<header class="top"><div class="bar"><div class="brand"><img src="/images/eo-monogram.png" alt=""><b>Kora</b></div><h1 class="ptitle" id="ptitle"></h1><span class="pulse" id="pulse"><span class="dot"></span>Checking…</span></div></header>
       <nav class="tabs" aria-label="Sections"><div class="brand side-brand"><img src="/images/eo-monogram.png" alt=""><b>Kora</b></div>${TABS.map(tabBtn).join('')}
         <button type="button" class="more" id="more" aria-expanded="false" aria-controls="sheet"><span class="ic">${ICON.more}</span><span class="lb">More</span></button></nav>
@@ -333,17 +345,25 @@
 
   VIEWS.accounts = async (v) => {
     const o = await api('overview'); setPulse(o.heartbeat, o.settings.paused);
+    const ttKey = (o.heartbeat || []).map((h) => h.info && h.info.tiktok_client_key).find(Boolean);
     const HOW = { linkedin: 'Connected with linkedin-token.js on the droplet. Can post; LinkedIn does not share personal post numbers with apps, so type them in.',
       x: 'Needs an X developer app. Posting through the API is limited on the free plan; check the current plan before turning on.',
       facebook: 'Needs a Meta app with your Page. Can post to the Page and read its numbers.', instagram: 'Needs a professional account linked to the Facebook Page. Can post and read numbers.',
-      tiktok: 'Posting by apps needs TikTok’s approval. Until then Kora prepares the video and you post it by hand.', youtube: 'Needs a Google Cloud app with the YouTube Data API. Can upload and read numbers.' };
+      tiktok: 'Connect here once (button below). Until TikTok approves the app, Kora can only post as “Only me”, so you make each video public in the TikTok app.', youtube: 'Needs a Google Cloud app with the YouTube Data API. Can upload and read numbers.' };
     v.innerHTML = `<div class="card"><h2>Worker</h2>${o.heartbeat.length ? o.heartbeat.map((h) => `<p><b>${esc(h.worker)}</b> · version ${esc(h.version || '—')} · last check-in ${ago(h.at)}</p>`).join('') : '<p class="muted">The worker has never checked in.</p>'}</div>
       ${PLATFORMS.map((p) => { const a = o.accounts.find((x) => x.platform === p); const exp = a?.token_expires_at ? Number(a.token_expires_at) : null; const soon = exp && exp - Date.now() < 10 * 86400e3;
         return `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${PNAME[p]}</h2><span class="pill ${a?.connected ? 'ok' : 'bad'}">${a?.connected ? 'connected' : 'not connected'}</span></div>
           ${a ? `<p class="small">${a.handle ? esc(a.handle) + ' · ' : ''}${a.can_publish ? 'can post' : 'cannot post'} · ${a.can_read_metrics ? 'reads numbers' : 'numbers typed in'} · checked ${ago(a.last_checked)}</p>` : ''}
           ${exp ? `<p class="small ${soon ? 'err' : 'muted'}">Access ${exp < Date.now() ? 'expired' : 'expires'} ${fmtT(exp)}</p>` : ''}
           ${a?.last_error ? `<p class="err">${esc(a.last_error)}</p>` : ''}
-          <p class="muted small" style="margin:0">${esc(HOW[p])}</p></div>`; }).join('')}`;
+          <p class="muted small" style="margin:0">${esc(HOW[p])}</p>${p === 'tiktok' && ttKey ? `<div class="row" style="margin-top:10px"><button class="btn ${a?.connected ? 'ghost' : 'terra'}" id="ttc">${a?.connected ? 'Reconnect TikTok' : 'Connect TikTok'}</button></div>` : ''}</div>`; }).join('')}`;
+    const ttb = v.querySelector('#ttc');
+    if (ttb) ttb.addEventListener('click', () => {
+      // TikTok Login Kit (web): the client key is public; the secret stays on the droplet. state guards the round trip.
+      const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
+      sessionStorage.setItem('kora_tt_state', state);
+      location.href = 'https://www.tiktok.com/v2/auth/authorize/?' + new URLSearchParams({ client_key: ttKey, scope: 'user.info.basic,video.publish,video.upload', response_type: 'code', redirect_uri: 'https://kora.theemmanuelohanwe.com/tiktok/callback', state });
+    });
   };
 
   const logState = { level: '', scope: '' };

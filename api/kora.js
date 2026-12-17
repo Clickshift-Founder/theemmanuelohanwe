@@ -266,7 +266,7 @@ const admin = {
     return { settings: await getSettings() };
   },
   'POST command': async (req) => {
-    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library', 'send_drafts', 'make_visual'], null);
+    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library', 'send_drafts', 'make_visual', 'tiktok_connect'], null);
     if (!cmd) throw Object.assign(new Error('Unknown command'), { status: 400 });
     const r = await one(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ($1,$2,$3,'admin') RETURNING id`, [cmd, JSON.stringify(b.args || {}), now()]);
     await log('info', 'controls', `Command queued: ${cmd}`); return { id: r.id };
@@ -393,7 +393,7 @@ const worker = {
     await log('info', 'media', `#${id} now has a ${b.format}`, null, 'kora'); return { ok: true };
   },
   'POST worker/command': async (req) => {
-    const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4 WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]);
+    const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4, args = CASE WHEN command = 'tiktok_connect' THEN '{}'::jsonb ELSE args END WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]); // the TikTok code is not kept
     return { ok: true };
   },
 };
