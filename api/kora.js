@@ -72,6 +72,23 @@ const ensure = () => ready || (ready = (async () => {
     `CREATE TABLE IF NOT EXISTS kora_media (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'image', mime TEXT NOT NULL, bytes INT NOT NULL, data TEXT NOT NULL,
       created_at BIGINT NOT NULL, source TEXT NOT NULL DEFAULT 'kora')`,
     `CREATE TABLE IF NOT EXISTS kora_login_attempts (id BIGSERIAL PRIMARY KEY, ip TEXT NOT NULL, at BIGINT NOT NULL, ok BOOLEAN NOT NULL)`,
+    // 2026-12-18: the first draft Kora wrote (to learn from his edits), the plan item a post came from
+    `ALTER TABLE kora_posts ADD COLUMN IF NOT EXISTS original_body TEXT`,
+    `ALTER TABLE kora_posts ADD COLUMN IF NOT EXISTS plan_item_id BIGINT`,
+    // Kora's monthly plan (thinking + calendar items), editable by Emmanuel
+    `CREATE TABLE IF NOT EXISTS kora_plans (month TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'proposed', thinking TEXT, summary JSONB NOT NULL DEFAULT '{}',
+      notes TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, approved_at BIGINT, source TEXT NOT NULL DEFAULT 'kora')`,
+    `CREATE TABLE IF NOT EXISTS kora_plan_items (id BIGSERIAL PRIMARY KEY, month TEXT NOT NULL, day TEXT NOT NULL, slot_time TEXT, platform TEXT NOT NULL,
+      series TEXT NOT NULL DEFAULT 'other', format TEXT NOT NULL DEFAULT 'text', topic TEXT NOT NULL DEFAULT '', why TEXT, key_day TEXT, trending BOOLEAN NOT NULL DEFAULT false,
+      status TEXT NOT NULL DEFAULT 'planned', post_id BIGINT, source TEXT NOT NULL DEFAULT 'kora', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS kora_plan_items_day ON kora_plan_items (day, status)`,
+    // comments Emmanuel sends in (any channel) or Kora finds (Facebook Page), with reply options for him to pick
+    `CREATE TABLE IF NOT EXISTS kora_comments (id BIGSERIAL PRIMARY KEY, channel TEXT NOT NULL DEFAULT 'linkedin', post_id BIGINT, post_ref TEXT, author TEXT,
+      comment TEXT NOT NULL DEFAULT '', context TEXT, replies JSONB NOT NULL DEFAULT '[]', chosen TEXT, status TEXT NOT NULL DEFAULT 'new', note TEXT,
+      external_comment_id TEXT UNIQUE, external_reply_id TEXT, error TEXT, source TEXT NOT NULL DEFAULT 'admin', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+    // what Kora learned each week; 'rule' rows change how it works and only count once Emmanuel approves them
+    `CREATE TABLE IF NOT EXISTS kora_lessons (id BIGSERIAL PRIMARY KEY, week TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'lesson', text TEXT NOT NULL, evidence TEXT,
+      status TEXT NOT NULL DEFAULT 'proposed', created_at BIGINT NOT NULL, decided_at BIGINT, source TEXT NOT NULL DEFAULT 'kora')`,
   ];
   for (const s of stmts) await q(s);
   if (!(await secret('session_key'))) await setSecret('session_key', crypto.randomBytes(48).toString('base64url'));
@@ -153,6 +170,16 @@ async function nextSlot(platform, settings) {
   return now() + 86400e3;
 }
 
+// ── Abuja days (UTC+1 all year)
+const OFF = 3600e3;
+const lagosDay = (ms = now()) => new Date(Number(ms) + OFF).toISOString().slice(0, 10);
+const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+const dayStart = (day) => Date.parse(day + 'T00:00:00Z') - OFF;
+const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) && !Number.isNaN(Date.parse(d + 'T00:00:00Z'));
+const isMonth = (m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || ''));
+function isoWeek(day) { const d = new Date(day + 'T00:00:00Z'); const wd = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - wd + 3); const y = d.getUTCFullYear(); const first = new Date(Date.UTC(y, 0, 4)); return `${y}-W${String(1 + Math.round(((d - first) / 86400e3 - 3 + ((first.getUTCDay() + 6) % 7)) / 7)).padStart(2, '0')}`; }
+const CHANNELS = [...['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'], 'whatsapp', 'other'];
+
 // ── small input helpers
 const str = (v, n) => (v == null ? null : String(v).slice(0, n));
 const int = (v) => (v === '' || v == null || !Number.isFinite(+v) ? null : Math.max(0, Math.round(+v)));
@@ -205,10 +232,18 @@ const admin = {
         if (!['draft', 'approved', 'failed'].includes(p.status)) throw Object.assign(new Error('This post is already ' + p.status + '.'), { status: 409 });
         let when = b.action === 'post_now' ? t : int(b.scheduled_for);
         if (b.action === 'schedule' && (!when || when < t - 60e3)) throw Object.assign(new Error('Pick a time in the future.'), { status: 400 });
+        if (!when && Number(p.scheduled_for) > t + 60e3) when = Number(p.scheduled_for); // Kora suggested a time (a key day or the plan): keep it
         if (!when) when = await nextSlot(p.platform, settings);
         await q(`UPDATE kora_posts SET status='approved', scheduled_for=$2, approved_at=COALESCE(approved_at,$3), approved_via='web', error=NULL, updated_at=$3 WHERE id=$1`, [id, when, t]);
         await log('info', 'queue', `#${id} approved for ${p.platform}`, { scheduled_for: when });
         break;
+      }
+      case 'set_time': { // from the calendar: move a post to another day or time without changing its status
+        if (!['draft', 'approved', 'failed'].includes(p.status)) throw Object.assign(new Error('Only drafts, approved or failed posts can move.'), { status: 409 });
+        const when = int(b.scheduled_for);
+        if (!when || when < t - 60e3) throw Object.assign(new Error('Pick a time in the future.'), { status: 400 });
+        await q(`UPDATE kora_posts SET scheduled_for=$2, updated_at=$3 WHERE id=$1`, [id, when, t]);
+        await log('info', 'calendar', `#${id} moved to ${new Date(when + OFF).toISOString().slice(0, 16).replace('T', ' ')}`); break;
       }
       case 'unapprove':
         if (p.status !== 'approved') throw Object.assign(new Error('Only approved posts can go back to drafts.'), { status: 409 });
@@ -266,7 +301,7 @@ const admin = {
     return { settings: await getSettings() };
   },
   'POST command': async (req) => {
-    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library', 'send_drafts', 'make_visual', 'tiktok_connect'], null);
+    const b = body(req); const cmd = pick(b.command, ['draft_now', 'refresh_metrics', 'check_accounts', 'telegram_test', 'sync_library', 'send_drafts', 'make_visual', 'tiktok_connect', 'plan_month', 'review_now', 'check_comments'], null);
     if (!cmd) throw Object.assign(new Error('Unknown command'), { status: 400 });
     const r = await one(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ($1,$2,$3,'admin') RETURNING id`, [cmd, JSON.stringify(b.args || {}), now()]);
     await log('info', 'controls', `Command queued: ${cmd}`); return { id: r.id };
@@ -302,6 +337,89 @@ const admin = {
     await setSecret('worker_token_hash', sha(tok)); await log('warn', 'security', 'A new worker token was created; the old one stopped working');
     return { token: tok };
   },
+  // Calendar: posts, plan items and the month plans for a range of Abuja days (at most 62).
+  'GET calendar': async (req) => {
+    const from = isDay(req.query.from) ? req.query.from : lagosDay(); let to = isDay(req.query.to) ? req.query.to : addDays(from, 6);
+    if (to < from || Date.parse(to) - Date.parse(from) > 62 * 86400e3) to = addDays(from, 6);
+    const a = dayStart(from), z = dayStart(addDays(to, 1));
+    const posts = await q(`SELECT id, platform, series, format, title, LEFT(body, 160) AS body, status, scheduled_for, published_at, plan_item_id, external_url, created_at
+      FROM kora_posts WHERE status <> 'skipped' AND COALESCE(published_at, scheduled_for) >= $1 AND COALESCE(published_at, scheduled_for) < $2 ORDER BY COALESCE(published_at, scheduled_for)`, [a, z]);
+    const items = await q(`SELECT i.*, p.status AS post_status, p.scheduled_for AS post_at FROM kora_plan_items i LEFT JOIN kora_posts p ON p.id = i.post_id
+      WHERE i.day >= $1 AND i.day <= $2 AND i.status <> 'dropped' ORDER BY i.day, i.slot_time NULLS LAST, i.id`, [from, to]);
+    const months = [...new Set([from.slice(0, 7), to.slice(0, 7)])];
+    const plans = await q(`SELECT month, status, thinking, summary, notes, updated_at, approved_at FROM kora_plans WHERE month = ANY($1)`, [months]);
+    return { from, to, today: lagosDay(), posts, items, plans, settings: await getSettings() };
+  },
+  'GET plan': async (req) => {
+    const month = isMonth(req.query.month) ? req.query.month : lagosDay().slice(0, 7);
+    return { month, plan: await one(`SELECT * FROM kora_plans WHERE month=$1`, [month]), items: await q(`SELECT * FROM kora_plan_items WHERE month=$1 AND status <> 'dropped' ORDER BY day, slot_time NULLS LAST, id`, [month]) };
+  },
+  'PATCH plan': async (req) => {
+    const b = body(req); const month = isMonth(b.month) ? b.month : null; const t = now();
+    if (!month || !(await one(`SELECT month FROM kora_plans WHERE month=$1`, [month]))) throw Object.assign(new Error('No plan for that month yet.'), { status: 404 });
+    if (b.action === 'approve') { await q(`UPDATE kora_plans SET status='approved', approved_at=$2, updated_at=$2 WHERE month=$1`, [month, t]); await log('info', 'plan', `Plan for ${month} approved`); }
+    else if (b.action === 'notes') { await q(`UPDATE kora_plans SET notes=$2, updated_at=$3 WHERE month=$1`, [month, str(b.notes, 3000), t]); }
+    else if (b.action === 'replan') {
+      await q(`UPDATE kora_plans SET notes=COALESCE($2, notes), updated_at=$3 WHERE month=$1`, [month, str(b.notes, 3000), t]);
+      await q(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ('plan_month', $1, $2, 'admin')`, [JSON.stringify({ month }), t]);
+      await log('info', 'plan', `Kora asked to plan ${month} again`);
+    } else throw Object.assign(new Error('Unknown action'), { status: 400 });
+    return { ok: true };
+  },
+  'POST plan-item': async (req) => {
+    const b = body(req); if (!isDay(b.day)) throw Object.assign(new Error('Pick a day.'), { status: 400 });
+    const topic = str(b.topic, 600) || ''; if (topic.trim().length < 3) throw Object.assign(new Error('Say what the post is about.'), { status: 400 });
+    const r = await one(`INSERT INTO kora_plan_items (month, day, slot_time, platform, series, format, topic, why, status, source, created_at, updated_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'planned','admin',$9,$9) RETURNING id`,
+      [b.day.slice(0, 7), b.day, /^\d{2}:\d{2}$/.test(b.slot_time || '') ? b.slot_time : null, pick(b.platform, PLATFORMS, 'linkedin'), pick(b.series, SERIES, 'other'), pick(b.format, FORMATS, 'text'), topic, 'Added by you', now()]);
+    return { id: r.id };
+  },
+  'PATCH plan-item': async (req) => {
+    const b = body(req); const it = await one(`SELECT * FROM kora_plan_items WHERE id=$1`, [int(b.id)]);
+    if (!it) throw Object.assign(new Error('That plan item no longer exists.'), { status: 404 });
+    if (it.status !== 'planned') throw Object.assign(new Error('Kora already drafted this one: change the draft instead.'), { status: 409 });
+    if (b.action === 'drop') { await q(`UPDATE kora_plan_items SET status='dropped', updated_at=$2 WHERE id=$1`, [it.id, now()]); return { ok: true }; }
+    const day = isDay(b.day) ? b.day : it.day;
+    await q(`UPDATE kora_plan_items SET day=$2, month=$3, slot_time=$4, platform=$5, series=$6, format=$7, topic=$8, updated_at=$9 WHERE id=$1`,
+      [it.id, day, day.slice(0, 7), b.slot_time === '' ? null : /^\d{2}:\d{2}$/.test(b.slot_time || '') ? b.slot_time : it.slot_time, pick(b.platform, PLATFORMS, it.platform), pick(b.series, SERIES, it.series), pick(b.format, FORMATS, it.format), str(b.topic, 600) ?? it.topic, now()]);
+    return { ok: true };
+  },
+  'GET comments': async (req) => {
+    const open = req.query.status !== 'all';
+    return { comments: await q(`SELECT c.*, p.platform AS post_platform, LEFT(p.body, 200) AS post_body FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id
+      ${open ? "WHERE c.status IN ('new','drafted','approved','failed')" : ''} ORDER BY c.id DESC LIMIT 60`) };
+  },
+  'POST comments': async (req) => {
+    const b = body(req); const text = str(b.comment, 3000) || '';
+    if (text.trim().length < 2) throw Object.assign(new Error('Paste the comment first.'), { status: 400 });
+    const r = await one(`INSERT INTO kora_comments (channel, post_id, post_ref, author, comment, context, status, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'new','admin',$7,$7) RETURNING id`,
+      [pick(b.channel, CHANNELS, 'linkedin'), int(b.post_id), str(b.post_ref, 600), str(b.author, 120), text, str(b.context, 2000), now()]);
+    return { id: r.id };
+  },
+  'PATCH comment': async (req) => {
+    const b = body(req); const c = await one(`SELECT * FROM kora_comments WHERE id=$1`, [int(b.id)]); const t = now();
+    if (!c) throw Object.assign(new Error('That comment no longer exists.'), { status: 404 });
+    if (b.action === 'replied') await q(`UPDATE kora_comments SET status='replied', chosen=COALESCE($2, chosen), updated_at=$3 WHERE id=$1`, [c.id, str(b.reply, 3000), t]);
+    else if (b.action === 'skip') await q(`UPDATE kora_comments SET status='skipped', updated_at=$2 WHERE id=$1`, [c.id, t]);
+    else if (b.action === 'redo') await q(`UPDATE kora_comments SET status='new', note=$2, error=NULL, updated_at=$3 WHERE id=$1`, [c.id, str(b.note, 1000), t]);
+    else if (b.action === 'post') { // Facebook only: Kora posts this reply under the comment as the Page
+      if (c.channel !== 'facebook' || !c.external_comment_id) throw Object.assign(new Error('Kora can only post replies on Facebook. Copy it and post it yourself.'), { status: 400 });
+      const reply = str(b.reply, 3000) || ''; if (reply.trim().length < 2) throw Object.assign(new Error('Write the reply first.'), { status: 400 });
+      await q(`UPDATE kora_comments SET status='approved', chosen=$2, error=NULL, updated_at=$3 WHERE id=$1 AND status IN ('drafted','failed','new')`, [c.id, reply, t]);
+    } else throw Object.assign(new Error('Unknown action'), { status: 400 });
+    return { ok: true };
+  },
+  'GET lessons': async () => ({ lessons: await q(`SELECT * FROM kora_lessons ORDER BY (status='proposed') DESC, id DESC LIMIT 120`) }),
+  'POST lessons': async (req) => { // a rule Emmanuel teaches Kora directly: approved at once
+    const text = str(body(req).text, 1000) || ''; if (text.trim().length < 5) throw Object.assign(new Error('Write the rule first.'), { status: 400 });
+    await q(`INSERT INTO kora_lessons (week, kind, text, status, created_at, decided_at, source) VALUES ($1,'rule',$2,'approved',$3,$3,'admin')`, [isoWeek(lagosDay()), text, now()]);
+    return { ok: true };
+  },
+  'PATCH lesson': async (req) => {
+    const b = body(req); const action = pick(b.action, ['approve', 'reject', 'retire'], null); if (!action) throw Object.assign(new Error('Unknown action'), { status: 400 });
+    await q(`UPDATE kora_lessons SET status=$2, text=COALESCE($3, text), decided_at=$4 WHERE id=$1`, [int(b.id), action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'retired', str(b.text, 1000), now()]);
+    return { ok: true };
+  },
   'GET security': async () => ({ totp: !!(await secret('totp_secret')), workerToken: !!(await secret('worker_token_hash')) }),
 };
 
@@ -333,14 +451,26 @@ const worker = {
         m.impressions, COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements, m.post_id IS NOT NULL AS has_numbers
       FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
       WHERE p.created_at > $1 ORDER BY p.id DESC LIMIT 40`, [t - 45 * 86400e3]);
-    return { settings, commands, due, ideas, recent, waitingDrafts: drafts?.n || 0, now: t };
+    const today = lagosDay(t); const month = today.slice(0, 7);
+    const nextMonth = addDays(month + '-28', 7).slice(0, 7);
+    const plans = await q(`SELECT month, status, notes FROM kora_plans WHERE month = ANY($1)`, [[month, nextMonth]]);
+    const has = (m) => plans.some((p) => p.month === m);
+    const needPlan = !has(month) ? month : Number(today.slice(8)) >= 24 && !has(nextMonth) ? nextMonth : null;
+    const planItems = await q(`SELECT * FROM kora_plan_items WHERE status='planned' AND day >= $1 AND day <= $2 ORDER BY day, slot_time NULLS LAST, id LIMIT 30`, [addDays(today, -1), addDays(today, 3)]);
+    const comments = await q(`SELECT c.*, LEFT(p.body, 1200) AS post_body FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id WHERE c.status='new' ORDER BY c.id LIMIT 5`);
+    const fbReplies = await q(`SELECT id, external_comment_id, chosen FROM kora_comments WHERE status='approved' AND channel='facebook' AND external_comment_id IS NOT NULL ORDER BY id LIMIT 5`);
+    const lessons = await q(`SELECT kind, text FROM kora_lessons WHERE status='approved' ORDER BY id DESC LIMIT 40`);
+    const tracked = await q(`SELECT id, platform, external_id, published_at FROM kora_posts WHERE status='published' AND external_id IS NOT NULL AND platform IN ('facebook','x') AND published_at > $1 ORDER BY id DESC LIMIT 40`, [t - 30 * 86400e3]);
+    return { settings, commands, due, ideas, recent, waitingDrafts: drafts?.n || 0, now: t, today, week: isoWeek(today), needPlan, plans, planItems, comments, fbReplies, lessons, tracked };
   },
   'POST worker/drafts': async (req) => {
     const list = (Array.isArray(body(req).drafts) ? body(req).drafts : []).slice(0, 20); const ids = []; const t = now();
     for (const d of list) {
-      const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, media, status, note, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,'kora',$8,$8) RETURNING id`,
-        [pick(d.platform, PLATFORMS, 'linkedin'), pick(d.series, SERIES, 'other'), pick(d.format, FORMATS, 'text'), str(d.title, 200), str(d.body, 6000) || '', JSON.stringify(Array.isArray(d.media) ? d.media.slice(0, 10) : []), str(d.note, 500), t]);
+      const when = int(d.scheduled_for) > t ? int(d.scheduled_for) : null; const item = int(d.plan_item_id);
+      const r = await one(`INSERT INTO kora_posts (platform, series, format, title, body, original_body, media, status, note, scheduled_for, plan_item_id, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5,$6,'draft',$7,$8,$9,'kora',$10,$10) RETURNING id`,
+        [pick(d.platform, PLATFORMS, 'linkedin'), pick(d.series, SERIES, 'other'), pick(d.format, FORMATS, 'text'), str(d.title, 200), str(d.body, 6000) || '', JSON.stringify(Array.isArray(d.media) ? d.media.slice(0, 10) : []), str(d.note, 500), when, item, t]);
       ids.push(r.id);
+      if (item) await q(`UPDATE kora_plan_items SET status='drafted', post_id=$2, updated_at=$3 WHERE id=$1`, [item, r.id, t]);
       if (int(d.idea_id)) await q(`UPDATE kora_ideas SET used_at=$2, used_post_id=$3 WHERE id=$1`, [int(d.idea_id), t, r.id]);
     }
     if (ids.length) await log('info', 'drafts', `${ids.length} new draft(s) waiting for approval`, { ids }, 'kora');
@@ -391,6 +521,83 @@ const worker = {
       [id, pick(b.format, FORMATS, 'image'), JSON.stringify(Array.isArray(b.media) ? b.media.slice(0, 10) : []), now()]);
     if (!r) throw Object.assign(new Error('That post can no longer change.'), { status: 409 });
     await log('info', 'media', `#${id} now has a ${b.format}`, null, 'kora'); return { ok: true };
+  },
+  'POST worker/plan': async (req) => { // Kora's plan for a month: replaces its own undrafted items from today on; keeps past, drafted and Emmanuel's own
+    const b = body(req); const month = isMonth(b.month) ? b.month : null; if (!month) throw Object.assign(new Error('Bad month'), { status: 400 });
+    const t = now(); const today = lagosDay(t);
+    await q(`INSERT INTO kora_plans (month, status, thinking, summary, created_at, updated_at) VALUES ($1,'proposed',$2,$3,$4,$4)
+      ON CONFLICT (month) DO UPDATE SET status='proposed', thinking=$2, summary=$3, updated_at=$4, approved_at=NULL`, [month, str(b.thinking, 12000), JSON.stringify(b.summary || {}), t]);
+    await q(`UPDATE kora_plan_items SET status='dropped', updated_at=$3 WHERE month=$1 AND status='planned' AND source='kora' AND day >= $2`, [month, today, t]);
+    let n = 0;
+    for (const it of (Array.isArray(b.items) ? b.items : []).slice(0, 120)) {
+      if (!isDay(it.day) || it.day.slice(0, 7) !== month || it.day < today) continue;
+      await q(`INSERT INTO kora_plan_items (month, day, slot_time, platform, series, format, topic, why, key_day, trending, status, source, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'planned','kora',$11,$11)`,
+        [month, it.day, /^\d{2}:\d{2}$/.test(it.slot_time || '') ? it.slot_time : null, pick(it.platform, PLATFORMS, 'linkedin'), pick(it.series, SERIES, 'other'), pick(it.format, FORMATS, 'text'), str(it.topic, 600) || '', str(it.why, 600), str(it.key_day, 200), !!it.trending, t]);
+      n++;
+    }
+    await log('info', 'plan', `Kora planned ${month}: ${n} posts. Waiting for your look in Calendar.`, null, 'kora');
+    return { ok: true, items: n };
+  },
+  'POST worker/review-data': async () => { // the last 4 weeks, for the weekly self-review and the monthly plan
+    const since = now() - 28 * 86400e3;
+    const posts = await q(`SELECT p.id, p.platform, p.series, p.format, p.status, p.approved_via, p.source, LEFT(p.body, 700) AS body, LEFT(p.original_body, 700) AS original_body,
+        p.created_at, p.published_at, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views
+      FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
+      WHERE p.created_at > $1 ORDER BY p.id DESC LIMIT 120`, [since]);
+    const comments = await q(`SELECT channel, status, LEFT(comment, 300) AS comment, LEFT(chosen, 300) AS chosen FROM kora_comments WHERE created_at > $1 ORDER BY id DESC LIMIT 40`, [since]);
+    const followers = await q(`SELECT DISTINCT ON (platform) platform, count, at FROM kora_followers ORDER BY platform, at DESC`);
+    const lessons = await q(`SELECT kind, text, status FROM kora_lessons ORDER BY id DESC LIMIT 60`);
+    return { posts, comments, followers, lessons };
+  },
+  'POST worker/lessons': async (req) => {
+    const b = body(req); const week = /^\d{4}-W\d{2}$/.test(b.week || '') ? b.week : isoWeek(lagosDay()); const t = now(); let n = 0;
+    for (const l of (Array.isArray(b.lessons) ? b.lessons : []).slice(0, 10)) {
+      const text = str(l.text, 1000); if (!text) continue;
+      await q(`INSERT INTO kora_lessons (week, kind, text, evidence, status, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [week, pick(l.kind, ['lesson', 'rule'], 'lesson'), text, str(l.evidence, 1000), l.kind === 'rule' ? 'proposed' : 'approved', t]); n++;
+    }
+    await log('info', 'review', `Weekly review ${week}: ${n} lesson(s)${n ? ', proposed rules wait for you in Learning' : ''}`, null, 'kora');
+    return { ok: true };
+  },
+  'POST worker/comment-replies': async (req) => {
+    const b = body(req); const id = int(b.id); const t = now();
+    if (b.error) await q(`UPDATE kora_comments SET status='failed', error=$2, updated_at=$3 WHERE id=$1`, [id, str(b.error, 500), t]);
+    else await q(`UPDATE kora_comments SET status='drafted', replies=$2, comment=COALESCE(NULLIF($3,''), comment), author=COALESCE($4, author), error=NULL, updated_at=$5 WHERE id=$1`,
+      [id, JSON.stringify((Array.isArray(b.replies) ? b.replies : []).slice(0, 4)), str(b.comment, 3000) || '', str(b.author, 120), t]);
+    return { ok: true };
+  },
+  'POST worker/comment-new': async (req) => { // a comment that reached Kora by Telegram (text or screenshot), already answered
+    const b = body(req); const t = now();
+    const r = await one(`INSERT INTO kora_comments (channel, author, comment, context, replies, status, source, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,'drafted','telegram',$6,$6) RETURNING id`,
+      [pick(b.channel, CHANNELS, 'other'), str(b.author, 120), str(b.comment, 3000) || '(from a screenshot)', str(b.context, 2000), JSON.stringify((Array.isArray(b.replies) ? b.replies : []).slice(0, 4)), t]);
+    return { id: r.id };
+  },
+  'POST worker/comments-found': async (req) => { // new comments on Kora's Facebook posts
+    const t = now(); const ids = [];
+    for (const c of (Array.isArray(body(req).comments) ? body(req).comments : []).slice(0, 50)) {
+      if (!c.external_comment_id) continue;
+      const r = await one(`INSERT INTO kora_comments (channel, post_id, author, comment, external_comment_id, status, source, created_at, updated_at) VALUES ('facebook',$1,$2,$3,$4,'new','kora',$5,$5)
+        ON CONFLICT (external_comment_id) DO NOTHING RETURNING id`, [int(c.post_id), str(c.author, 120), str(c.comment, 3000) || '', str(c.external_comment_id, 200), t]);
+      if (r) ids.push(r.id);
+    }
+    if (ids.length) await log('info', 'comments', `${ids.length} new Facebook comment(s)`, { ids }, 'kora');
+    return { ids };
+  },
+  'POST worker/comment-decision': async (req) => { // from Telegram: post option n, or his own text, or skip
+    const b = body(req); const c = await one(`SELECT * FROM kora_comments WHERE id=$1`, [int(b.id)]); const t = now();
+    if (!c) throw Object.assign(new Error('That comment no longer exists.'), { status: 404 });
+    if (b.action === 'skip') { await q(`UPDATE kora_comments SET status='skipped', updated_at=$2 WHERE id=$1`, [c.id, t]); return { ok: true, status: 'skipped' }; }
+    const text = b.action === 'custom' ? str(b.text, 3000) : (c.replies || [])[int(b.n)]?.text;
+    if (!text) throw Object.assign(new Error('No such reply option.'), { status: 400 });
+    const fb = c.channel === 'facebook' && c.external_comment_id;
+    await q(`UPDATE kora_comments SET status=$2, chosen=$3, updated_at=$4 WHERE id=$1`, [c.id, fb ? 'approved' : 'replied', text, t]);
+    return { ok: true, status: fb ? 'approved' : 'replied', text };
+  },
+  'POST worker/comment-posted': async (req) => {
+    const b = body(req); const t = now();
+    await q(`UPDATE kora_comments SET status=$2, external_reply_id=$3, error=$4, updated_at=$5 WHERE id=$1`, [int(b.id), b.ok ? 'posted' : 'failed', str(b.external_reply_id, 200), b.ok ? null : str(b.error, 500), t]);
+    return { ok: true };
   },
   'POST worker/command': async (req) => {
     const b = body(req); await q(`UPDATE kora_commands SET status=$2, result=$3, done_at=$4, args = CASE WHEN command = 'tiktok_connect' THEN '{}'::jsonb ELSE args END WHERE id=$1`, [int(b.id), b.ok ? 'done' : 'failed', str(b.result, 1000), now()]); // the TikTok code is not kept

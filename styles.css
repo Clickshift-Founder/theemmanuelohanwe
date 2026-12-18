@@ -39,6 +39,7 @@ p { margin: 0 0 1em; }
 .drawer a:hover { color: var(--terra); }
 .drawer .close { position: absolute; top: calc(14px + env(safe-area-inset-top)); right: var(--pad); width: 44px; height: 44px; border: 0; background: none; color: var(--cream); font-size: 34px; cursor: pointer; }
 @media (min-width: 900px) { .nav ul { display: flex; } .menu-btn { display: none; } }
+@media (min-width: 900px) and (max-width: 1099px) { .nav ul { gap: 18px; } .nav ul a { font-size: 14px; } } /* eight links (Indaba added 2026-12-18) fit at laptop widths */
 
 /* ── hero */
 .hero { min-height: 100svh; display: grid; align-items: center; padding: 110px 0 60px; position: relative; overflow: hidden; }

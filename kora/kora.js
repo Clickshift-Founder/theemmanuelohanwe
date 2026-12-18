@@ -44,7 +44,7 @@
 
   // ── shell
   // [key, label, on the phone's bottom bar?]. Phones: 4 main sections + More. Laptops: everything in the side menu.
-  const TABS = [['today', 'Today', 1], ['queue', 'Approve', 1], ['published', 'Published', 1], ['results', 'Results', 1], ['ideas', 'Ideas'], ['controls', 'Controls'], ['accounts', 'Accounts'], ['logs', 'Logs'], ['security', 'Security']];
+  const TABS = [['today', 'Today', 1], ['queue', 'Approve', 1], ['calendar', 'Calendar', 1], ['replies', 'Replies', 1], ['published', 'Published'], ['results', 'Results'], ['learning', 'Learning'], ['ideas', 'Ideas'], ['controls', 'Controls'], ['accounts', 'Accounts'], ['logs', 'Logs'], ['security', 'Security']];
   const svg = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const ICON = {
     today: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
@@ -56,6 +56,9 @@
     accounts: svg('<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'),
     logs: svg('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
     security: svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+    calendar: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h2M14 14h2M8 18h2"/>'),
+    replies: svg('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/>'),
+    learning: svg('<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2.5 9 2.5 12 0v-5M22 9v6"/>'),
     more: svg('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>'),
   };
   const tabBtn = ([k, l, p]) => `<button type="button" data-tab="${k}" class="${p ? 'p' : 's'}"><span class="ic">${ICON[k]}</span><span class="lb">${l}</span>${k === 'queue' ? '<span class="count" hidden></span>' : ''}</button>`;
@@ -131,7 +134,7 @@
           <button class="btn ${o.settings.paused ? 'terra' : 'danger'}" id="pz">${o.settings.paused ? 'Resume' : 'Pause all'}</button></div></div>
         <div class="card"><h2>Do something now</h2><div class="row">
           <button class="btn ghost" data-cmd="draft_now">Draft now</button><button class="btn ghost" data-cmd="refresh_metrics">Refresh numbers</button>
-          <button class="btn ghost" data-cmd="check_accounts">Check accounts</button><button class="btn ghost" data-cmd="telegram_test">Test Telegram</button><button class="btn ghost" data-cmd="send_drafts">Send drafts to Telegram</button></div>
+          <button class="btn ghost" data-cmd="check_accounts">Check accounts</button><button class="btn ghost" data-cmd="telegram_test">Test Telegram</button><button class="btn ghost" data-cmd="send_drafts">Send drafts to Telegram</button><button class="btn ghost" data-cmd="check_comments">Check Facebook comments</button></div>
           <p class="muted small" style="margin:10px 0 0">The worker picks these up on its next check-in.</p></div>
       </div>
       <div class="grid2">
@@ -406,6 +409,212 @@
     });
     v.querySelector('#pw').addEventListener('submit', async (e) => { e.preventDefault(); try { await api('password', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); toast('Password changed'); e.target.reset(); } catch (x) { toast(x.message, true); } });
     v.querySelector('#so').addEventListener('click', async () => { await api('logout', { method: 'POST' }); boot(); });
+  };
+
+  // ── Calendar (2026-12-18): Kora's month plan with her thinking, and every channel's posts and planned posts, week or month.
+  const FORMATS = ['text', 'image', 'carousel', 'video', 'thread'];
+  const FNAME = { text: 'Text', image: 'Image', carousel: 'Carousel', video: 'Video', thread: 'Thread' };
+  const dayAdd = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+  const dow = (d) => new Date(d + 'T00:00:00Z').getUTCDay();
+  const dayName = (d, long) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: long ? 'long' : 'short', day: 'numeric', month: 'short' });
+  const monthName = (m) => new Date(m + '-01T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+  const lagosDayOf = (ms) => new Date(Number(ms) + 3600e3).toISOString().slice(0, 10);
+  const lagosTime = (ms) => new Date(Number(ms) + 3600e3).toISOString().slice(11, 16);
+  const atLagos = (day, time) => Date.parse(`${day}T${time || '09:00'}:00Z`) - 3600e3;
+  const STATUS = { draft: ['Waiting for you', ''], approved: ['Approved', 'ok'], posting: ['Posting', 'ok'], published: ['Published', 'ok'], failed: ['Failed', 'bad'], planned: ['Planned', 'plan'] };
+  const cal = { view: 'week', anchor: null, channel: 'all', open: null };
+  const opts = (list, names, cur) => list.map((x) => `<option value="${x}" ${x === cur ? 'selected' : ''}>${esc(names[x] || x)}</option>`).join('');
+
+  VIEWS.calendar = async (v) => {
+    const load = async () => {
+      const today = cal.today || new Date(Date.now() + 3600e3).toISOString().slice(0, 10);
+      if (!cal.anchor) cal.anchor = today;
+      let from, to;
+      if (cal.view === 'week') { from = dayAdd(cal.anchor, -((dow(cal.anchor) + 6) % 7)); to = dayAdd(from, 6); }
+      else { from = cal.anchor.slice(0, 7) + '-01'; const n = new Date(Date.UTC(+from.slice(0, 4), +from.slice(5, 7), 0)).getUTCDate(); to = from.slice(0, 8) + String(n).padStart(2, '0'); }
+      const d = await api(`calendar?from=${from}&to=${to}`); cal.today = d.today;
+      const month = (cal.view === 'month' ? from : cal.anchor).slice(0, 7);
+      const plan = d.plans.find((p) => p.month === month);
+      const keyDays = d.plans.flatMap((p) => (p.summary?.key_days || []));
+      const show = (pl) => cal.channel === 'all' || pl === cal.channel;
+      // one entry per post; a plan item that already became a post shows as the post
+      const byDay = {};
+      const add = (day, e) => (byDay[day] ||= []).push(e);
+      for (const p of d.posts) if (show(p.platform)) add(lagosDayOf(p.published_at || p.scheduled_for), { kind: 'post', id: p.id, at: Number(p.published_at || p.scheduled_for), platform: p.platform, series: p.series, format: p.format, status: p.status, text: p.title || p.body, url: p.external_url });
+      for (const i of d.items) if (show(i.platform) && (i.status === 'planned' || !i.post_id || !d.posts.some((p) => p.id === i.post_id))) add(i.day, { kind: 'item', id: i.id, at: atLagos(i.day, i.slot_time || (d.settings.platforms?.[i.platform]?.times || [])[0]), time: i.slot_time, platform: i.platform, series: i.series, format: i.format, status: i.status === 'planned' ? 'planned' : (i.post_status || i.status), text: i.topic, why: i.why, key: i.key_day, trending: i.trending, source: i.source, raw: i });
+      Object.values(byDay).forEach((l) => l.sort((a, b) => a.at - b.at));
+      const chips = ['all', ...PLATFORMS].map((k) => `<button aria-pressed="${k === cal.channel}" data-ch="${k}">${k === 'all' ? 'All channels' : PNAME[k]}</button>`).join('');
+      const range = cal.view === 'week' ? `${dayName(from)} – ${dayName(to)}` : monthName(month);
+      const entry = (e) => `<button class="ev ${e.kind} ${e.status}" data-ev="${e.kind}:${e.id}">
+          <span class="ev-t">${e.kind === 'post' || e.time ? esc(lagosTime(e.at)) : '—'}</span>
+          <span class="ev-b"><span class="row"><span class="pill terra">${esc(PNAME[e.platform] || e.platform)}</span><span class="pill">${esc(FNAME[e.format] || e.format)}</span><span class="pill st ${STATUS[e.status]?.[1] || ''}">${esc(STATUS[e.status]?.[0] || e.status)}</span>${e.key ? `<span class="pill key">${esc(e.key)}</span>` : ''}${e.trending ? '<span class="pill">Trending</span>' : ''}</span>
+          <span class="small">${esc(String(e.text || '').slice(0, 160))}</span>${e.why ? `<span class="small muted">Why: ${esc(e.why)}</span>` : ''}</span></button>`;
+      const dayBlock = (day) => { const l = byDay[day] || []; const keys = keyDays.filter((k) => k.date === day);
+        return `<section class="cday ${day === d.today ? 'is-today' : ''} ${day < d.today ? 'past' : ''}" data-day="${day}">
+          <header><h3>${esc(dayName(day, true))}${day === d.today ? ' · today' : ''}</h3>${keys.map((k) => `<span class="pill key">${esc(k.name)}</span>`).join('')}
+          ${day >= d.today ? `<button class="btn ghost sm" data-add="${day}">+ Add</button>` : ''}</header>
+          ${l.length ? l.map(entry).join('') : `<p class="small muted">${day < d.today ? 'Nothing went out.' : 'Nothing planned.'}</p>`}<div data-addbox></div></section>`; };
+      let body;
+      if (cal.view === 'week') body = Array.from({ length: 7 }, (_, k) => dayBlock(dayAdd(from, k))).join('');
+      else {
+        const lead = (dow(from) + 6) % 7; const n = Number(to.slice(8));
+        const cells = Array.from({ length: lead }, () => '<div class="mc empty"></div>').concat(Array.from({ length: n }, (_, k) => {
+          const day = dayAdd(from, k); const l = byDay[day] || []; const keys = keyDays.filter((x) => x.date === day);
+          return `<button class="mc ${day === d.today ? 'is-today' : ''} ${day === cal.open ? 'on' : ''}" data-mday="${day}"><b>${k + 1}</b>${keys.length ? '<i class="kd" title="Key day"></i>' : ''}
+            <span class="dots">${l.slice(0, 6).map((e) => `<span class="dot ${STATUS[e.status]?.[1] || ''}" title="${esc(PNAME[e.platform])}"></span>`).join('')}${l.length > 6 ? `<span class="small">+${l.length - 6}</span>` : ''}</span></button>`; }));
+        body = `<div class="mgrid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => `<span class="mh">${x}</span>`).join('')}${cells.join('')}</div>
+          <p class="small muted">Dots: <span class="dot plan"></span> planned · <span class="dot"></span> waiting for you · <span class="dot ok"></span> approved or published · <span class="dot bad"></span> failed. Tap a day.</p>
+          ${cal.open && cal.open.slice(0, 7) === month ? dayBlock(cal.open) : ''}`;
+      }
+      v.innerHTML = `${planCard(plan, month, d.today)}
+        <div class="card calbar"><div class="row"><div class="seg"><button aria-pressed="${cal.view === 'week'}" data-v="week">Week</button><button aria-pressed="${cal.view === 'month'}" data-v="month">Month</button></div>
+          <button class="btn ghost sm" data-nav="-1" aria-label="Earlier">‹</button><b class="range">${esc(range)}</b><button class="btn ghost sm" data-nav="1" aria-label="Later">›</button><button class="btn ghost sm" data-nav="0">Today</button></div>
+          <div class="filters">${chips}</div></div>
+        <div class="cal">${body}</div>`;
+      v.querySelectorAll('[data-v]').forEach((b) => b.addEventListener('click', () => { cal.view = b.dataset.v; load(); }));
+      v.querySelectorAll('[data-ch]').forEach((b) => b.addEventListener('click', () => { cal.channel = b.dataset.ch; load(); }));
+      v.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { const n = Number(b.dataset.nav);
+        if (!n) cal.anchor = d.today; else if (cal.view === 'week') cal.anchor = dayAdd(from, 7 * n); else { const [y, m] = from.split('-').map(Number); cal.anchor = new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 10); }
+        cal.open = null; load(); }));
+      v.querySelectorAll('[data-mday]').forEach((b) => b.addEventListener('click', () => { cal.open = b.dataset.mday; load(); }));
+      v.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => itemForm(b.closest('.cday').querySelector('[data-addbox]'), { day: b.dataset.add, platform: cal.channel === 'all' ? 'linkedin' : cal.channel, series: 'other', format: 'text', topic: '' }, d, load)));
+      v.querySelectorAll('[data-ev]').forEach((b) => b.addEventListener('click', () => {
+        const [kind, id] = b.dataset.ev.split(':'); const open = b.nextElementSibling?.classList.contains('evedit');
+        v.querySelectorAll('.evedit').forEach((x) => x.remove()); if (open) return;
+        const box = document.createElement('div'); box.className = 'evedit card'; b.after(box);
+        if (kind === 'item') { const it = d.items.find((x) => String(x.id) === id); if (it.status === 'planned') itemForm(box, it, d, load); else box.innerHTML = `<p class="small">Kora already drafted this one. Change it in Approve.</p><button class="btn ghost sm" data-go="queue">Open Approve</button>`; }
+        else { const p = d.posts.find((x) => String(x.id) === id); postMove(box, p, load); }
+        box.querySelector('[data-go]')?.addEventListener('click', () => go('queue'));
+      }));
+      wirePlan(v, plan, month, load);
+    };
+    await load();
+  };
+
+  function planCard(plan, month, today) {
+    if (!plan) return `<div class="card plan"><h2>${esc(monthName(month))}</h2><p class="muted">${month >= today.slice(0, 7) ? 'Kora has not planned this month yet. She plans each month on her own (the next month from the 24th), or now if you ask.' : 'No plan was kept for this month.'}</p>
+      ${month >= today.slice(0, 7) ? `<div class="row"><button class="btn terra" data-plan="replan">Plan ${esc(monthName(month))} now</button></div><p class="small muted">Takes a few minutes. Kora reads last month’s numbers, the key days, your ideas and the news.</p>` : ''}</div>`;
+    const s = plan.summary || {};
+    const list = (t, a) => (a && a.length ? `<div><h4>${t}</h4><ul>${a.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
+    return `<div class="card plan"><div class="row between"><h2>${esc(monthName(month))}: Kora’s plan</h2><span class="pill ${plan.status === 'approved' ? 'ok' : ''}">${plan.status === 'approved' ? 'Approved ' + (plan.approved_at ? ago(plan.approved_at) : '') : 'Waiting for your OK'}</span></div>
+      <details ${plan.status === 'approved' ? '' : 'open'}><summary>Kora’s thinking behind this plan</summary><div class="thinking">${esc(plan.thinking || '').split(/\n{2,}/).map((p) => `<p>${p}</p>`).join('')}</div></details>
+      <div class="plangrid">${list('Goals', s.goals)}${s.weekly_focus?.length ? `<div><h4>Week by week</h4><ul>${s.weekly_focus.map((w) => `<li><b>${esc(w.week)}:</b> ${esc(w.focus)}</li>`).join('')}</ul></div>` : ''}
+        ${list('What the posts draw on', s.resources)}${s.video_plan ? `<div><h4>Videos</h4><p class="small">${esc(s.video_plan)}</p></div>` : ''}${list('What Kora needs from you', s.asks)}
+        ${s.key_days?.length ? `<div><h4>Key days</h4><ul>${s.key_days.map((k) => `<li>${esc(dayName(k.date))}: ${esc(k.name)}</li>`).join('')}</ul></div>` : ''}</div>
+      <label class="small">Your notes for Kora (she follows them when she plans again)<textarea data-notes rows="3" placeholder="e.g. more videos, nothing on Kobocent in week 2, mark the AYTEI talk">${esc(plan.notes || '')}</textarea></label>
+      <div class="row">${plan.status !== 'approved' ? '<button class="btn terra" data-plan="approve">Approve the plan</button>' : ''}<button class="btn ghost" data-plan="notes">Save notes</button><button class="btn ghost" data-plan="replan">Plan again with my notes</button></div>
+      <p class="small muted">Approving tells Kora the month is right. Every post she drafts from it still waits for your approval before it goes out. Edit or move single posts below.</p></div>`;
+  }
+  function wirePlan(v, plan, month, reload) {
+    v.querySelectorAll('[data-plan]').forEach((b) => b.addEventListener('click', async () => {
+      const a = b.dataset.plan; const notes = v.querySelector('[data-notes]')?.value;
+      b.disabled = true;
+      try {
+        if (!plan && a === 'replan') { await api('command', { method: 'POST', body: { command: 'plan_month', args: { month } } }); toast('Kora is planning ' + monthName(month) + '. You get a Telegram message when it’s ready.'); }
+        else { await api('plan', { method: 'PATCH', body: { month, action: a, notes } }); toast(a === 'approve' ? 'Plan approved' : a === 'notes' ? 'Notes saved' : 'Kora is planning again with your notes'); }
+        reload();
+      } catch (e) { toast(e.message, true); b.disabled = false; }
+    }));
+  }
+  function itemForm(box, it, d, reload) {
+    const times = (p) => d.settings.platforms?.[p]?.times || [];
+    box.innerHTML = `<div class="iform"><div class="row">
+        <label class="small">Day<input type="date" data-f="day" value="${esc(it.day)}" min="${esc(d.today)}"></label>
+        <label class="small">Time (Abuja)<input type="time" data-f="slot_time" value="${esc(it.slot_time || '')}"></label></div>
+      <div class="row"><select data-f="platform">${opts(PLATFORMS, PNAME, it.platform)}</select><select data-f="series">${opts(Object.keys(SNAME), SNAME, it.series)}</select><select data-f="format">${opts(FORMATS, FNAME, it.format)}</select></div>
+      <label class="small">What the post is about<textarea data-f="topic" rows="3">${esc(it.topic || '')}</textarea></label>
+      <p class="small muted">${it.id ? (it.why ? 'Kora’s reason: ' + esc(it.why) : '') : 'Kora drafts it the day before, in your voice, and it waits for your approval.'} Empty time = the platform’s first posting time (${esc(times(it.platform)[0] || '09:00')}).</p>
+      <div class="row"><button class="btn fill" data-save>${it.id ? 'Save' : 'Add to the plan'}</button>${it.id ? '<button class="btn danger" data-drop>Drop it</button>' : ''}<button class="btn ghost" data-cancel>Cancel</button></div></div>`;
+    const val = () => Object.fromEntries([...box.querySelectorAll('[data-f]')].map((x) => [x.dataset.f, x.value]));
+    box.querySelector('[data-cancel]').addEventListener('click', () => (box.innerHTML = ''));
+    box.querySelector('[data-save]').addEventListener('click', async () => {
+      try { if (it.id) await api('plan-item', { method: 'PATCH', body: { id: it.id, ...val() } }); else await api('plan-item', { method: 'POST', body: val() }); toast(it.id ? 'Saved' : 'Added to the plan'); reload(); }
+      catch (e) { toast(e.message, true); }
+    });
+    box.querySelector('[data-drop]')?.addEventListener('click', async (e) => { if (!confirmInline(e.currentTarget, 'Tap again to drop')) return; try { await api('plan-item', { method: 'PATCH', body: { id: it.id, action: 'drop' } }); toast('Dropped from the plan'); reload(); } catch (x) { toast(x.message, true); } });
+  }
+  function postMove(box, p, reload) {
+    const movable = ['draft', 'approved', 'failed'].includes(p.status);
+    const day = p.scheduled_for ? lagosDayOf(p.scheduled_for) : '', time = p.scheduled_for ? lagosTime(p.scheduled_for) : '';
+    box.innerHTML = `<p class="small">#${p.id} · ${esc(STATUS[p.status]?.[0] || p.status)}${p.status === 'published' ? ' ' + fmtT(p.published_at) : ''}</p><p class="small">${esc(p.body || '')}…</p>
+      ${movable ? `<div class="row"><label class="small">Day<input type="date" data-day value="${esc(day)}"></label><label class="small">Time (Abuja)<input type="time" data-time value="${esc(time || '09:00')}"></label></div>
+      <div class="row"><button class="btn fill" data-move>Move it</button><button class="btn ghost" data-go>Open in Approve</button></div>
+      <p class="small muted">${p.status === 'draft' ? 'Still needs your approval: moving only changes when it goes out once approved.' : ''}</p>` : p.external_url ? `<a href="${esc(p.external_url)}" target="_blank" rel="noopener noreferrer">Open the post</a>` : ''}`;
+    box.querySelector('[data-move]')?.addEventListener('click', async () => {
+      const t = atLagos(box.querySelector('[data-day]').value, box.querySelector('[data-time]').value);
+      try { await api('post', { method: 'PATCH', body: { id: p.id, action: 'set_time', scheduled_for: t } }); toast('Moved to ' + fmtT(t)); reload(); } catch (e) { toast(e.message, true); }
+    });
+    box.querySelector('[data-go]')?.addEventListener('click', () => go('queue'));
+  }
+
+  // ── Replies (2026-12-18): paste a comment from any post on any channel; Kora sends 3 replies in your voice.
+  const CHANNELS = [...PLATFORMS, 'whatsapp', 'other'];
+  const CNAME = { ...PNAME, whatsapp: 'WhatsApp', other: 'Other' };
+  const repState = { all: false };
+  VIEWS.replies = async (v) => {
+    const load = async () => {
+      const { comments } = await api('comments' + (repState.all ? '?status=all' : ''));
+      const waiting = comments.some((c) => c.status === 'new');
+      v.innerHTML = `<div class="card"><h2>Get replies for a comment</h2>
+          <p class="small muted">Paste a comment from any post: LinkedIn, X, Facebook, Instagram, TikTok, YouTube or WhatsApp. Kora writes three replies in your voice; you copy one and post it. Facebook comments on Kora’s posts arrive here by themselves, and Kora can post your pick. From your phone you can also send the comment (or a screenshot captioned “reply”) to Kora on Telegram.</p>
+          <form class="cform" novalidate><div class="row"><select name="channel">${opts(CHANNELS, CNAME, 'linkedin')}</select><input name="author" placeholder="Their name (optional)" style="max-width:260px"></div>
+          <textarea name="comment" rows="4" placeholder="The comment, as they wrote it" required></textarea>
+          <textarea name="post_ref" rows="2" placeholder="Your post they commented on: paste a line or the link (optional, helps Kora answer the point)"></textarea>
+          <input name="context" placeholder="Anything Kora should know (optional): e.g. he is an investor, keep it short">
+          <button class="btn terra" type="submit">Get 3 replies</button></form></div>
+        <div class="filters"><button aria-pressed="${!repState.all}" data-all="0">Open</button><button aria-pressed="${repState.all}" data-all="1">All</button></div>
+        ${comments.length ? comments.map(commentCard).join('') : '<p class="empty">No comments yet.</p>'}`;
+      v.querySelector('.cform').addEventListener('submit', async (e) => {
+        e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+        try { await api('comments', { method: 'POST', body: f }); toast('Sent to Kora. Replies arrive here within a minute or two.'); load(); } catch (x) { toast(x.message, true); }
+      });
+      v.querySelectorAll('[data-all]').forEach((b) => b.addEventListener('click', () => { repState.all = b.dataset.all === '1'; load(); }));
+      v.querySelectorAll('.cmt').forEach((el) => wireComment(el, comments.find((c) => String(c.id) === el.dataset.id), load));
+      if (waiting && tab === 'replies') setTimeout(() => { if (tab === 'replies' && document.body.contains(v.firstChild)) load().catch(() => {}); }, 15000);
+    };
+    await load();
+  };
+  function commentCard(c) {
+    const fb = c.channel === 'facebook' && c.external_comment_id;
+    const st = { new: 'Kora is writing replies…', drafted: 'Replies ready', approved: 'Kora posts it within a minute', replied: 'Replied', posted: 'Posted on Facebook', skipped: 'Skipped', failed: 'Failed' }[c.status] || c.status;
+    return `<article class="card cmt" data-id="${c.id}"><div class="meta"><span class="pill terra">${esc(CNAME[c.channel] || c.channel)}</span><span class="pill ${['replied', 'posted'].includes(c.status) ? 'ok' : c.status === 'failed' ? 'bad' : ''}">${esc(st)}</span><span class="small muted">#${c.id} · ${ago(c.created_at)}${c.source === 'telegram' ? ' · from Telegram' : c.source === 'kora' ? ' · found by Kora' : ''}</span></div>
+      <blockquote>${c.author ? `<b>${esc(c.author)}:</b> ` : ''}${esc(c.comment)}</blockquote>
+      ${c.post_body || c.post_ref ? `<p class="small muted">On: ${esc(String(c.post_body || c.post_ref).slice(0, 160))}</p>` : ''}
+      ${c.error ? `<p class="error">${esc(c.error)}</p>` : ''}
+      ${c.chosen ? `<p class="small"><b>Your reply:</b> ${esc(c.chosen)}</p>` : ''}
+      ${(c.replies || []).length && ['drafted', 'failed', 'new'].includes(c.status) ? `<div class="opts">${c.replies.map((r, n) => `<div class="opt"><span class="small muted">${esc(r.label || 'Option ' + (n + 1))}</span><textarea rows="3" data-opt="${n}">${esc(r.text)}</textarea>
+        <div class="row"><button class="btn ghost sm" data-copy="${n}">Copy</button>${fb ? `<button class="btn terra sm" data-post="${n}">Post this on Facebook</button>` : `<button class="btn fill sm" data-used="${n}">I replied with this</button>`}</div></div>`).join('')}</div>` : ''}
+      ${['drafted', 'failed', 'new'].includes(c.status) ? `<div class="row"><input data-note placeholder="Not right? Tell Kora (e.g. warmer, shorter, ask a question)" style="flex:1;min-width:200px"><button class="btn ghost sm" data-redo>Try again</button><button class="btn danger sm" data-skip>No reply</button></div>` : ''}
+    </article>`;
+  }
+  function wireComment(el, c, reload) {
+    const text = (n) => el.querySelector(`[data-opt="${n}"]`).value;
+    const patch = async (body, msg) => { try { await api('comment', { method: 'PATCH', body: { id: c.id, ...body } }); toast(msg); reload(); } catch (e) { toast(e.message, true); } };
+    el.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => { try { await navigator.clipboard.writeText(text(b.dataset.copy)); toast('Copied. Paste it under the comment.'); } catch { toast('Copy blocked by the browser', true); } }));
+    el.querySelectorAll('[data-used]').forEach((b) => b.addEventListener('click', () => patch({ action: 'replied', reply: text(b.dataset.used) }, 'Marked as replied. Kora learns from what you pick.')));
+    el.querySelectorAll('[data-post]').forEach((b) => b.addEventListener('click', () => { if (confirmInline(b, 'Tap again to post it')) patch({ action: 'post', reply: text(b.dataset.post) }, 'Approved. Kora posts it under the comment within a minute.'); }));
+    el.querySelector('[data-redo]')?.addEventListener('click', () => patch({ action: 'redo', note: el.querySelector('[data-note]').value }, 'Kora is writing new replies'));
+    el.querySelector('[data-skip]')?.addEventListener('click', (e) => { if (confirmInline(e.currentTarget, 'Tap again')) patch({ action: 'skip' }, 'No reply'); });
+  }
+
+  // ── Learning (2026-12-18): what Kora learnt in her weekly reviews; rule changes wait for you; your own rules.
+  VIEWS.learning = async (v) => {
+    const load = async () => {
+      const { lessons } = await api('lessons');
+      const proposed = lessons.filter((l) => l.status === 'proposed'), live = lessons.filter((l) => l.status === 'approved'), old = lessons.filter((l) => ['rejected', 'retired'].includes(l.status));
+      const row = (l, acts) => `<li class="li" data-id="${l.id}"><div class="row"><span class="pill ${l.kind === 'rule' ? 'terra' : ''}">${l.kind === 'rule' ? 'Rule' : 'Lesson'}</span><span class="small muted">${esc(l.week || '')} · ${l.source === 'admin' ? 'from you' : 'from Kora’s review'}</span></div>
+        <span>${esc(l.text)}</span>${l.evidence ? `<span class="small muted">Because: ${esc(l.evidence)}</span>` : ''}<div class="row">${acts}</div></li>`;
+      v.innerHTML = `<div class="card"><h2>How Kora learns</h2><p class="small muted">Every Monday Kora reviews the last four weeks: numbers, the drafts you skipped, and above all how you edited hers. Lessons she uses at once. A rule (a change to how she works) waits here for your OK. Ask for a review any time.</p>
+          <div class="row"><button class="btn ghost" data-review>Review now</button></div></div>
+        ${proposed.length ? `<div class="card"><h2>Waiting for your OK</h2><ul class="list">${proposed.map((l) => row(l, '<button class="btn terra sm" data-a="approve">Approve</button><button class="btn ghost sm" data-a="reject">Reject</button>')).join('')}</ul></div>` : ''}
+        <div class="card"><h2>Teach Kora a rule</h2><form class="rform row" novalidate><input name="text" placeholder="e.g. Never open with a question two days in a row" style="flex:1;min-width:220px"><button class="btn fill" type="submit">Add the rule</button></form></div>
+        <div class="card"><h2>In use (${live.length})</h2>${live.length ? `<ul class="list">${live.map((l) => row(l, '<button class="btn ghost sm" data-a="retire">Retire</button>')).join('')}</ul>` : '<p class="muted">Nothing yet. The first review runs on Monday.</p>'}</div>
+        ${old.length ? `<details class="card"><summary>Rejected or retired (${old.length})</summary><ul class="list">${old.map((l) => row(l, '<button class="btn ghost sm" data-a="approve">Use again</button>')).join('')}</ul></details>` : ''}`;
+      v.querySelector('[data-review]').addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { await api('command', { method: 'POST', body: { command: 'review_now' } }); toast('Kora is reviewing. The summary comes to Telegram.'); } catch (x) { toast(x.message, true); } });
+      v.querySelector('.rform').addEventListener('submit', async (e) => { e.preventDefault(); try { await api('lessons', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); toast('Rule added'); load(); } catch (x) { toast(x.message, true); } });
+      v.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', async () => { try { await api('lesson', { method: 'PATCH', body: { id: b.closest('[data-id]').dataset.id, action: b.dataset.a } }); toast('Done'); load(); } catch (x) { toast(x.message, true); } }));
+    };
+    await load();
   };
 
   boot();
