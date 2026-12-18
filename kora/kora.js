@@ -137,6 +137,11 @@
           <button class="btn ghost" data-cmd="check_accounts">Check accounts</button><button class="btn ghost" data-cmd="telegram_test">Test Telegram</button><button class="btn ghost" data-cmd="send_drafts">Send drafts to Telegram</button><button class="btn ghost" data-cmd="check_comments">Check Facebook comments</button></div>
           <p class="muted small" style="margin:10px 0 0">The worker picks these up on its next check-in.</p></div>
       </div>
+      <div class="card"><h2>Draft one now</h2><p class="small muted" style="margin-top:0">One post for one channel, outside the plan, ready in a few minutes (Telegram too). TikTok and YouTube are always a video with a voice-over script.</p>
+        <div class="row"><select id="d1p" style="max-width:170px">${PLATFORMS.map((x) => `<option value="${x}" ${x === 'tiktok' ? 'selected' : ''}>${PNAME[x]}</option>`).join('')}</select>
+          <select id="d1f" style="max-width:150px">${['video', 'image', 'carousel', 'text'].map((x) => `<option value="${x}">${x[0].toUpperCase() + x.slice(1)}</option>`).join('')}</select></div>
+        <input id="d1n" placeholder="What about? (optional) e.g. why a stablecoin moves in seconds" style="margin-top:10px">
+        <div class="row" style="margin-top:10px"><button class="btn terra" id="d1go">Draft it now</button></div></div>
       <div class="grid2">
         <div class="card"><h2>Coming up</h2>${o.next.length ? `<ul class="list">${o.next.map((p) => `<li class="li"><div class="row"><span class="pill">${esc(PNAME[p.platform] || p.platform)}</span><span class="pill">${esc(SNAME[p.series] || p.series)}</span><span class="small muted">${p.status === 'posting' ? 'posting now' : fmtT(p.scheduled_for)}</span></div><span class="small">${esc(p.body)}…</span></li>`).join('')}</ul>` : '<p class="muted">Nothing scheduled. Approve a draft and it gets the next free time.</p>'}</div>
         <div class="card"><h2>Needs attention</h2>${o.errors.length ? `<ul class="list">${o.errors.map((e) => `<li class="li"><span class="small muted">${fmtT(e.at)} · ${esc(e.scope)}</span><span class="small">${esc(e.message)}</span></li>`).join('')}</ul>` : '<p class="muted">No errors in the last 24 hours.</p>'}
@@ -145,6 +150,15 @@
       <div class="card"><h2>Recent commands</h2>${o.commands.length ? `<ul class="list">${o.commands.map((c) => `<li class="li"><div class="row"><b class="small">${esc(c.command.replace(/_/g, ' '))}</b><span class="pill ${c.status === 'done' ? 'ok' : c.status === 'failed' ? 'bad' : ''}">${esc(c.status)}</span><span class="small muted">${ago(c.created_at)}</span></div>${c.result ? `<span class="small muted">${esc(c.result)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}</div>`;
     v.querySelector('#pz').addEventListener('click', async () => { const s = o.settings; s.paused = !s.paused; await api('settings', { method: 'PUT', body: { settings: s } }); toast(s.paused ? 'Kora paused' : 'Kora resumed'); go('today'); });
     v.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', async () => { b.disabled = true; try { await api('command', { method: 'POST', body: { command: b.dataset.cmd } }); toast('Queued for the worker'); } catch (e) { toast(e.message, true); } b.disabled = false; }));
+    const d1p = v.querySelector('#d1p'), d1f = v.querySelector('#d1f');
+    const lock = () => { const vid = ['tiktok', 'youtube'].includes(d1p.value); if (vid) d1f.value = 'video'; d1f.disabled = vid; if (d1p.value === 'x' && !['text', 'image'].includes(d1f.value)) d1f.value = 'image'; };
+    d1p.addEventListener('change', lock); lock();
+    v.querySelector('#d1go').addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api('command', { method: 'POST', body: { command: 'draft_now', args: { platform: d1p.value, format: d1f.value, note: v.querySelector('#d1n').value.trim() || undefined } } }); toast(`Kora is drafting a ${PNAME[d1p.value]} ${d1f.value}. It lands in Approve and on Telegram in a few minutes.`); }
+      catch (x) { toast(x.message, true); }
+      e.currentTarget.disabled = false;
+    });
   };
 
   function postCard(p, mode) {
@@ -162,7 +176,8 @@
       ${s === 'approved' ? `<p class="small muted">Goes out ${p.scheduled_for ? fmtT(p.scheduled_for) : 'at the next free time'}${p.platform !== 'linkedin' ? ' (if this platform is set to post on its own; otherwise post it by hand and mark it posted)' : ''}.</p>` : ''}
       ${s === 'published' ? `<p class="small">Published ${fmtT(p.published_at)}${p.external_url ? ` · <a href="${esc(p.external_url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''}</p>
         <div class="nums">${['impressions', 'reactions', 'comments', 'shares', 'clicks', 'saves', 'video_views'].map((k) => `<label>${k.replace('_', ' ')}<input inputmode="numeric" name="${k}" value="${p[k] ?? ''}" placeholder="—"></label>`).join('')}</div>
-        <div class="row"><button class="btn ghost" data-act="numbers">Save numbers</button><span class="small muted">${p.metrics_at ? 'Last numbers ' + ago(p.metrics_at) + (p.metrics_source === 'admin' ? ', typed in' : ', from the platform') : 'No numbers yet'}</span></div>` : ''}
+        <div class="row"><button class="btn ghost" data-act="numbers">Save numbers</button><span class="small muted">${p.metrics_at ? 'Last numbers ' + ago(p.metrics_at) + (p.metrics_source === 'admin' ? ', typed in' : ', from the platform') : 'No numbers yet'}</span></div>
+        <div class="row"><button class="btn ghost" data-act="comments">${p.comment_rows ? `Comments (${p.comment_rows})` : 'Reply to a comment on this post'}</button></div>` : ''}
       <div class="row">
         ${['draft', 'failed'].includes(s) ? `<button class="btn terra" data-act="approve">Approve</button>` : ''}
         ${['draft', 'approved', 'failed'].includes(s) ? `<button class="btn ghost" data-act="edit">Edit</button><button class="btn ghost" data-act="when">Pick a time</button><button class="btn ghost" data-act="post_now">Post now</button>` : ''}
@@ -207,6 +222,7 @@
           setTimeout(tick, 4000);
           return;
         }
+        if (a === 'comments') { repState.post = { id: p.id, platform: p.platform, label: `#${p.id} · ${PNAME[p.platform] || p.platform} · ${fmtT(p.published_at)} · ${String(p.title || p.body || '').slice(0, 70)}` }; repState.view = 'all'; repState.channel = ''; repState.day = ''; return go('replies'); }
         if (a === 'unapprove') return patch({ action: 'unapprove' }, 'Back in drafts');
         if (a === 'copy') { try { await navigator.clipboard.writeText(p.body); toast('Copied'); } catch { toast('Copy blocked by the browser', true); } return; }
         if (a === 'numbers') { const d = {}; el.querySelectorAll('.nums input').forEach((i) => (d[i.name] = i.value)); try { await api('metrics', { method: 'POST', body: { post_id: p.id, ...d } }); toast('Numbers saved'); } catch (e) { toast(e.message, true); } return; }
@@ -242,18 +258,29 @@
   }
   const confirmInline = (b, msg) => { if (b.dataset.armed) return true; const old = b.textContent; b.dataset.armed = '1'; b.textContent = msg; setTimeout(() => { delete b.dataset.armed; b.textContent = old; }, 3000); return false; };
 
-  const queueState = { filter: 'draft' };
+  const queueState = { filter: 'draft', platform: '', series: '', format: '', q: '' };
+  const QF = ['platform', 'series', 'format', 'q'];
   VIEWS.queue = async (v) => {
     const F = [['draft', 'Waiting'], ['approved', 'Approved'], ['failed', 'Failed'], ['skipped', 'Skipped']];
     const load = async () => {
-      const { posts } = await api('posts?status=' + queueState.filter);
-      if (queueState.filter === 'draft') setCount(posts.length);
+      const filtered = QF.some((f) => queueState[f]);
+      const { posts, more } = await api('posts?status=' + queueState.filter + qsOf(queueState, QF));
+      if (queueState.filter === 'draft' && !filtered) setCount(posts.length);
       v.innerHTML = `<div class="filters">${F.map(([k, l]) => `<button aria-pressed="${k === queueState.filter}" data-f="${k}">${l}</button>`).join('')}<button data-new>+ Write a post</button></div>
+        ${filterBar(queueState, QF)}
         <div id="newbox"></div>
-        ${posts.length ? posts.map((p) => postCard(p)).join('') : `<p class="empty">${queueState.filter === 'draft' ? 'Nothing waiting. Kora’s drafts land here for you to approve, edit or skip.' : 'Nothing here.'}</p>`}`;
+        <div id="qlist">${posts.length ? posts.map((p) => postCard(p)).join('') : `<p class="empty">${filtered ? 'Nothing matches these filters.' : queueState.filter === 'draft' ? 'Nothing waiting. Kora’s drafts land here for you to approve, edit or skip.' : 'Nothing here.'}</p>`}</div>
+        ${more ? '<button class="btn ghost" id="qmore">Load more</button>' : ''}`;
       v.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { queueState.filter = b.dataset.f; load(); }));
       v.querySelector('[data-new]').addEventListener('click', () => newPost(v.querySelector('#newbox'), load));
+      wireFilters(v, queueState, QF, load);
       wirePosts(v, posts, load);
+      let offset = posts.length;
+      v.querySelector('#qmore')?.addEventListener('click', async (e) => {
+        e.target.disabled = true; const r = await api(`posts?status=${queueState.filter}&offset=${offset}` + qsOf(queueState, QF)); offset += r.posts.length;
+        const box = document.createElement('div'); box.innerHTML = r.posts.map((p) => postCard(p)).join(''); wirePosts(box, r.posts, load); v.querySelector('#qlist').append(...box.children);
+        if (!r.more) e.target.remove(); else e.target.disabled = false;
+      });
     };
     await load();
   };
@@ -268,11 +295,64 @@
     });
   }
 
+  // Filters shared by the pages that grow (2026-12-18): channel, series, format, month or day, words. Values live in a state object.
+  const monthsBack = (n) => { const out = []; const d = new Date(Date.now() + 3600e3); for (let i = 0; i < n; i++) { out.push(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)).toISOString().slice(0, 7)); } return out; };
+  function filterBar(st, fields) {
+    const sel = (k, label, list, names) => `<label class="fl"><span>${label}</span><select data-flt="${k}"><option value="">All</option>${list.map((x) => `<option value="${x}" ${st[k] === x ? 'selected' : ''}>${esc(names[x] || x)}</option>`).join('')}</select></label>`;
+    const parts = fields.map((f) => f === 'platform' ? sel('platform', 'Channel', PLATFORMS, PNAME) : f === 'channel' ? sel('channel', 'Channel', CHANNELS, CNAME)
+      : f === 'series' ? sel('series', 'Series', Object.keys(SNAME), SNAME) : f === 'format' ? sel('format', 'Format', FORMATS, FNAME)
+      : f === 'month' ? sel('month', 'Month', monthsBack(12), Object.fromEntries(monthsBack(12).map((m) => [m, monthName(m)])))
+      : f === 'day' ? `<label class="fl"><span>Day it went out</span><input type="date" data-flt="day" value="${esc(st.day || '')}"></label>`
+      : f === 'q' ? `<label class="fl grow"><span>Words</span><input type="search" data-flt="q" value="${esc(st.q || '')}" placeholder="Search the text"></label>` : '').join('');
+    const on = fields.some((f) => st[f]);
+    return `<div class="card fbar"><div class="flts">${parts}</div>${on ? '<button type="button" class="btn ghost sm" data-fclear>Clear filters</button>' : ''}</div>`;
+  }
+  function wireFilters(root, st, fields, reload) {
+    let t;
+    root.querySelectorAll('[data-flt]').forEach((el) => el.addEventListener(el.type === 'search' ? 'input' : 'change', () => {
+      const k = el.dataset.flt; st[k] = el.value; if (k === 'day' && el.value) st.month = ''; if (k === 'month' && el.value) st.day = '';
+      clearTimeout(t); t = setTimeout(() => reload().then(() => { if (el.type === 'search') { const i = root.querySelector('[data-flt="q"]'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); } }), el.type === 'search' ? 400 : 0);
+    }));
+    root.querySelector('[data-fclear]')?.addEventListener('click', () => { fields.forEach((f) => (st[f] = '')); reload(); });
+  }
+  const qsOf = (st, fields) => fields.filter((f) => st[f]).map((f) => `&${f}=${encodeURIComponent(st[f])}`).join('');
+
+  // Published (2026-12-18): what went out, by series, channel and format at the top; filters; "Load more".
+  const pubState = { platform: '', series: '', format: '', month: '', day: '', q: '', nonumbers: false };
+  const PUBF = ['platform', 'series', 'format', 'month', 'day', 'q'];
   VIEWS.published = async (v) => {
-    const { posts } = await api('posts?status=published');
-    v.innerHTML = `<div class="card"><p class="muted small" style="margin:0">LinkedIn doesn’t let apps read the numbers on personal posts. Type them in from LinkedIn’s analytics a day or two after posting (and again after a week); Kora learns what works from them.</p></div>
-      ${posts.length ? posts.map((p) => postCard(p)).join('') : '<p class="empty">Nothing published yet.</p>'}`;
-    wirePosts(v, posts, () => go('published'));
+    let offset = 0;
+    const load = async () => {
+      const [s, { posts, more }] = await Promise.all([api('published-stats'), api('posts?status=published&limit=30' + qsOf(pubState, PUBF) + (pubState.nonumbers ? '&nonumbers=1' : ''))]);
+      offset = posts.length; let all = posts;
+      const rate = (g) => (g.impressions ? ((g.engagements / g.impressions) * 100).toFixed(1) + '%' : '—');
+      const bars = (list, names, k) => { const max = Math.max(1, ...list.map((g) => g.posts)); return list.length ? list.map((g) => `<button type="button" class="hbar ${pubState[k] === g.key ? 'on' : ''}" data-pick="${k}:${esc(g.key)}"><span class="hl">${esc(names[g.key] || g.key)}</span><span class="ht"><i style="width:${Math.max(4, (g.posts / max) * 100)}%"></i></span><b>${g.posts}</b><span class="small muted">${g.with_numbers ? rate(g) : 'no numbers'}</span></button>`).join('') : '<p class="small muted">Nothing yet.</p>'; };
+      v.innerHTML = `<div class="kpis"><div><b>${num(s.total)}</b><span>published in all</span></div><div><b>${num(s.this_month)}</b><span>this month</span></div><div><b>${num(s.last_7d)}</b><span>in the last 7 days</span></div><div><b>${num(s.no_numbers)}</b><span>still without numbers</span></div></div>
+        <div class="grid2">
+          <div class="card"><h2>By series</h2><div class="hbars">${bars(s.by_series, SNAME, 'series')}</div><p class="small muted">Engagement rate beside each, from posts with numbers. Tap one to filter.</p></div>
+          <div class="card"><h2>By channel</h2><div class="hbars">${bars(s.by_platform, PNAME, 'platform')}</div>
+            <h2 style="margin-top:16px">By format</h2><div class="hbars">${bars(s.by_format, FNAME, 'format')}</div></div>
+        </div>
+        <div class="card"><div class="row between"><h2 style="margin:0">Month by month</h2><span class="small muted">${num(s.impressions)} views · ${num(s.engagements)} engagements on posts with numbers · ${num(s.comments)} comments handled (Kora answered ${num(s.kora_replies)}, you ${num(s.your_replies)})</span></div>
+          <div class="months">${s.by_month.length ? s.by_month.map((m) => `<button type="button" class="mo ${pubState.month === m.month ? 'on' : ''}" data-pick="month:${m.month}"><b>${m.posts}</b><span>${esc(new Date(m.month + '-01T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'short', year: '2-digit' }))}</span></button>`).join('') : '<p class="small muted">Nothing yet.</p>'}</div></div>
+        ${filterBar(pubState, PUBF)}
+        <div class="row"><label class="switch small" style="margin:0">Only posts still without numbers<input type="checkbox" data-nonum ${pubState.nonumbers ? 'checked' : ''}></label></div>
+        <div class="card"><p class="muted small" style="margin:0">LinkedIn doesn’t let apps read the numbers on personal posts. Type them in from LinkedIn’s analytics a day or two after posting (and again after a week); Kora learns what works from them.</p></div>
+        <div id="plist">${posts.length ? posts.map((p) => postCard(p)).join('') : `<p class="empty">${PUBF.some((f) => pubState[f]) || pubState.nonumbers ? 'Nothing matches these filters.' : 'Nothing published yet.'}</p>`}</div>
+        ${more ? '<button class="btn ghost" id="pmore">Load more</button>' : ''}`;
+      wireFilters(v, pubState, PUBF, load);
+      v.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => { const [k, val] = b.dataset.pick.split(':'); pubState[k] = pubState[k] === val ? '' : val; if (k === 'month') pubState.day = ''; load(); }));
+      v.querySelector('[data-nonum]').addEventListener('change', (e) => { pubState.nonumbers = e.target.checked; load(); });
+      wirePosts(v, all, load);
+      v.querySelector('#pmore')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const r = await api(`posts?status=published&limit=30&offset=${offset}` + qsOf(pubState, PUBF) + (pubState.nonumbers ? '&nonumbers=1' : ''));
+        offset += r.posts.length; all = all.concat(r.posts);
+        const box = document.createElement('div'); box.innerHTML = r.posts.map((p) => postCard(p)).join(''); wirePosts(box, r.posts, load); v.querySelector('#plist').append(...box.children);
+        if (!r.more) e.target.remove(); else e.target.disabled = false;
+      });
+    };
+    await load();
   };
 
   VIEWS.results = async (v, days = 30) => {
@@ -306,12 +386,20 @@
     v.querySelector('#fs').addEventListener('click', async () => { try { await api('followers', { method: 'POST', body: { platform: v.querySelector('#fp').value, count: v.querySelector('#fc').value } }); toast('Saved'); VIEWS.results(v, days); } catch (e) { toast(e.message, true); } });
   };
 
+  const ideaState = { show: 'new', series: '', q: '' };
   VIEWS.ideas = async (v) => {
-    const { ideas } = await api('ideas');
+    const { ideas: allIdeas } = await api('ideas');
+    const words = ideaState.q.trim().toLowerCase();
+    const ideas = allIdeas.filter((i) => (ideaState.show === 'all' || (ideaState.show === 'used') === !!i.used_at) && (!ideaState.series || i.series === ideaState.series) && (!words || String(i.text).toLowerCase().includes(words)));
+    const n = (k) => allIdeas.filter((i) => k === 'all' || (k === 'used') === !!i.used_at).length;
     v.innerHTML = `<div class="card"><h2>Give Kora something to say</h2><p class="muted small">A story, an opinion, a number, something Bitya asked. Kora turns these into drafts and marks them used.</p>
       <textarea id="it" placeholder="e.g. Today a customer asked why her transfer was instant. The answer is a lesson for every central bank…" style="min-height:120px"></textarea>
       <div class="row" style="margin-top:10px"><select id="is" style="max-width:240px"><option value="">Any series</option>${Object.keys(SNAME).map((x) => `<option value="${x}">${SNAME[x]}</option>`).join('')}</select><button class="btn fill" id="ia">Add idea</button></div></div>
-      ${ideas.length ? `<div class="card"><ul class="list">${ideas.map((i) => `<li class="li"><div class="row"><span class="pill ${i.used_at ? 'ok' : ''}">${i.used_at ? 'used' : 'new'}</span>${i.series ? `<span class="pill">${esc(SNAME[i.series] || i.series)}</span>` : ''}<span class="small muted">${ago(i.created_at)}</span></div><span style="white-space:pre-wrap">${esc(i.text)}</span>${i.used_at ? '' : `<div><button class="btn danger" data-del="${i.id}" style="min-height:36px">Delete</button></div>`}</li>`).join('')}</ul></div>` : '<p class="empty">No ideas yet.</p>'}`;
+      <div class="filters">${[['new', 'Not used yet'], ['used', 'Used'], ['all', 'All']].map(([k, l]) => `<button aria-pressed="${k === ideaState.show}" data-show="${k}">${l} (${n(k)})</button>`).join('')}</div>
+      ${allIdeas.length > 5 ? filterBar(ideaState, ['series', 'q']) : ''}
+      ${ideas.length ? `<div class="card"><ul class="list">${ideas.map((i) =>`<li class="li"><div class="row"><span class="pill ${i.used_at ? 'ok' : ''}">${i.used_at ? 'used' : 'new'}</span>${i.series ? `<span class="pill">${esc(SNAME[i.series] || i.series)}</span>` : ''}<span class="small muted">${ago(i.created_at)}</span></div><span style="white-space:pre-wrap">${esc(i.text)}</span>${i.used_at ? '' : `<div><button class="btn danger" data-del="${i.id}" >Delete</button></div>`}</li>`).join('')}</ul></div>` : `<p class="empty">${allIdeas.length ? 'Nothing matches.' : 'No ideas yet.'}</p>`}`;
+    v.querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => { ideaState.show = b.dataset.show; VIEWS.ideas(v); }));
+    wireFilters(v, ideaState, ['series', 'q'], () => VIEWS.ideas(v));
     v.querySelector('#ia').addEventListener('click', async () => { try { await api('ideas', { method: 'POST', body: { text: v.querySelector('#it').value, series: v.querySelector('#is').value || null } }); toast('Idea saved'); VIEWS.ideas(v); } catch (e) { toast(e.message, true); } });
     v.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => { if (!confirmInline(b, 'Tap again')) return; await api('idea?id=' + b.dataset.del, { method: 'DELETE' }); VIEWS.ideas(v); }));
   };
@@ -324,6 +412,8 @@
         <label class="switch">Send drafts to Telegram too<input type="checkbox" name="telegram_approvals" ${s.telegram_approvals ? 'checked' : ''}></label>
         <label class="switch">Approval before every post<input type="checkbox" checked disabled></label>
         <p class="muted small">Approval is always on. Kora never posts anything you haven’t approved.</p>
+        <label class="switch">Kora answers Facebook comments by herself<input type="checkbox" name="auto_reply_fb" ${s.auto_reply?.facebook !== false ? 'checked' : ''}></label>
+        <p class="muted small">Thanks, praise and simple questions: she replies as you and tells you on Telegram. Anything that needs you (someone asking for you, offers, complaints, money, criticism, anything sensitive) waits in Replies → Needs you. Spam gets no reply. At most 30 a day, and never more than two in one back-and-forth.</p>
         <label>Drafts per day<input name="drafts_per_day" inputmode="numeric" value="${s.drafts_per_day}"></label>
         <div class="row" style="margin-top:10px"><label style="flex:1">Quiet from<input type="time" name="qfrom" value="${esc(s.quiet_hours.from)}"></label><label style="flex:1">Until<input type="time" name="qto" value="${esc(s.quiet_hours.to)}"></label></div>
         <p class="muted small">No Telegram pings in quiet hours. Times are Abuja time.</p>
@@ -339,7 +429,7 @@
     </form>`;
     v.querySelector('#cf').addEventListener('submit', async (e) => {
       e.preventDefault(); const f = e.target; const val = (n) => f.elements[n]?.value; const on = (n) => !!f.elements[n]?.checked;
-      const next = { paused: on('paused'), telegram_approvals: on('telegram_approvals'), drafts_per_day: val('drafts_per_day'), quiet_hours: { from: val('qfrom'), to: val('qto') }, platforms: {}, series: {} };
+      const next = { paused: on('paused'), telegram_approvals: on('telegram_approvals'), drafts_per_day: val('drafts_per_day'), quiet_hours: { from: val('qfrom'), to: val('qto') }, platforms: {}, series: {}, auto_reply: { facebook: on('auto_reply_fb') } };
       for (const p of PLATFORMS) next.platforms[p] = { enabled: on(`p_${p}_on`), auto_publish: on(`p_${p}_auto`), daily_cap: val(`p_${p}_cap`), times: val(`p_${p}_times`).split(/[,\s]+/).filter(Boolean).map((t) => t.padStart(5, '0')) };
       for (const k of Object.keys(s.series)) next.series[k] = { enabled: on(`s_${k}_on`), per_week: val(`s_${k}_pw`) };
       try { await api('settings', { method: 'PUT', body: { settings: next } }); toast('Controls saved'); } catch (x) { toast(x.message, true); }
@@ -550,38 +640,76 @@
   // ── Replies (2026-12-18): paste a comment from any post on any channel; Kora sends 3 replies in your voice.
   const CHANNELS = [...PLATFORMS, 'whatsapp', 'other'];
   const CNAME = { ...PNAME, whatsapp: 'WhatsApp', other: 'Other' };
-  const repState = { all: false };
+  // view: open | attention (needs you) | kora (Kora answered on her own) | all. post: the post the list (and the form) is about.
+  const repState = { view: 'open', channel: '', day: '', q: '', post: null, form: { channel: 'linkedin', day: '' } };
+  const REPF = ['channel', 'day', 'q'];
   VIEWS.replies = async (v) => {
+    let shown = [];
     const load = async () => {
-      const { comments } = await api('comments' + (repState.all ? '?status=all' : ''));
+      const { comments, more, attention } = await api(`comments?view=${repState.view}` + qsOf(repState, REPF) + (repState.post ? '&post_id=' + repState.post.id : ''));
+      shown = comments;
       const waiting = comments.some((c) => c.status === 'new');
+      const F = [['open', 'Open'], ['attention', `Needs you${attention ? ' (' + attention + ')' : ''}`], ['kora', 'Kora replied'], ['all', 'All']];
+      const fp = repState.post; const fc = repState.form.channel;
       v.innerHTML = `<div class="card"><h2>Get replies for a comment</h2>
-          <p class="small muted">Paste a comment from any post: LinkedIn, X, Facebook, Instagram, TikTok, YouTube or WhatsApp. Kora writes three replies in your voice; you copy one and post it. Facebook comments on Kora’s posts arrive here by themselves, and Kora can post your pick. From your phone you can also send the comment (or a screenshot captioned “reply”) to Kora on Telegram.</p>
-          <form class="cform" novalidate><div class="row"><select name="channel">${opts(CHANNELS, CNAME, 'linkedin')}</select><input name="author" placeholder="Their name (optional)" style="max-width:260px"></div>
+          <p class="small muted">Paste a comment from any post: LinkedIn, X, Facebook, Instagram, TikTok, YouTube or WhatsApp. Kora writes three replies in your voice; you copy one and post it. Facebook comments on Kora’s posts arrive here by themselves: Kora answers the simple ones on her own and brings you only those that need you. From your phone you can also send the comment (or a screenshot captioned “reply”) to Kora on Telegram.</p>
+          <form class="cform" novalidate><div class="row"><select name="channel" data-fch>${opts(CHANNELS, CNAME, fp ? fp.platform : fc)}</select><input name="author" placeholder="Their name (optional)" style="max-width:260px"></div>
           <textarea name="comment" rows="4" placeholder="The comment, as they wrote it" required></textarea>
-          <textarea name="post_ref" rows="2" placeholder="Your post they commented on: paste a line or the link (optional, helps Kora answer the point)"></textarea>
+          <fieldset class="whichpost"><legend class="small">Which post is it on?</legend>
+            ${fp ? `<p class="small chosen"><b>${esc(fp.label)}</b> <button type="button" class="btn ghost sm" data-unpost>Change</button></p><input type="hidden" name="post_id" value="${fp.id}">`
+              : `<div class="row"><label class="small">The day your post went out<input type="date" data-fday value="${esc(repState.form.day)}" max="${new Date(Date.now() + 3600e3).toISOString().slice(0, 10)}"></label></div><div data-fposts class="postpick"></div>`}
+            <textarea name="post_ref" rows="2" placeholder="Not listed? Paste a line of the post or its link (optional, helps Kora answer the point)" ${fp ? 'hidden' : ''}></textarea></fieldset>
           <input name="context" placeholder="Anything Kora should know (optional): e.g. he is an investor, keep it short">
           <button class="btn terra" type="submit">Get 3 replies</button></form></div>
-        <div class="filters"><button aria-pressed="${!repState.all}" data-all="0">Open</button><button aria-pressed="${repState.all}" data-all="1">All</button></div>
-        ${comments.length ? comments.map(commentCard).join('') : '<p class="empty">No comments yet.</p>'}`;
+        <div class="filters">${F.map(([k, l]) => `<button aria-pressed="${k === repState.view}" data-view="${k}">${l}</button>`).join('')}</div>
+        ${filterBar(repState, REPF)}
+        ${fp ? `<p class="small">Showing comments on <b>${esc(fp.label)}</b> <button type="button" class="btn ghost sm" data-unpost>Show all posts</button></p>` : ''}
+        <div id="clist">${comments.length ? comments.map(commentCard).join('') : `<p class="empty">${repState.view === 'attention' ? 'Nothing needs you right now.' : REPF.some((f) => repState[f]) || fp ? 'Nothing matches these filters.' : 'No comments yet.'}</p>`}</div>
+        ${more ? '<button class="btn ghost" id="cmore">Load more</button>' : ''}`;
+      // the post picker: the channel's posts that went out on the chosen day
+      const pickBox = v.querySelector('[data-fposts]');
+      const listPosts = async () => {
+        const day = repState.form.day; if (!pickBox) return; if (!day) { pickBox.innerHTML = '<p class="small muted">Pick the day and Kora lists your posts from it, so she knows which post the comment is on.</p>'; return; }
+        const ch = v.querySelector('[data-fch]').value; const plat = PLATFORMS.includes(ch) ? '&platform=' + ch : '';
+        pickBox.innerHTML = '<p class="small muted">Looking…</p>';
+        try {
+          const { posts } = await api(`posts?status=published&limit=20&day=${day}${plat}`);
+          pickBox.innerHTML = posts.length ? posts.map((p) => `<label class="pp"><input type="radio" name="post_id" value="${p.id}"><span><span class="row"><span class="pill terra">${esc(PNAME[p.platform] || p.platform)}</span><span class="small muted">#${p.id} · ${esc(lagosTime(p.published_at))}</span></span><span class="small">${esc(String(p.title || p.body || '').slice(0, 140))}</span></span></label>`).join('') + '<label class="pp"><input type="radio" name="post_id" value="" checked><span class="small muted">None of these</span></label>'
+            : `<p class="small muted">No ${PLATFORMS.includes(ch) ? esc(PNAME[ch]) + ' ' : ''}post went out that day from here. Paste a line of it below instead.</p>`;
+        } catch (e) { pickBox.innerHTML = `<p class="small err">${esc(e.message)}</p>`; }
+      };
+      listPosts();
+      v.querySelector('[data-fday]')?.addEventListener('change', (e) => { repState.form.day = e.target.value; listPosts(); });
+      v.querySelector('[data-fch]').addEventListener('change', (e) => { repState.form.channel = e.target.value; listPosts(); });
+      v.querySelectorAll('[data-unpost]').forEach((b) => b.addEventListener('click', () => { repState.post = null; load(); }));
       v.querySelector('.cform').addEventListener('submit', async (e) => {
-        e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
-        try { await api('comments', { method: 'POST', body: f }); toast('Sent to Kora. Replies arrive here within a minute or two.'); load(); } catch (x) { toast(x.message, true); }
+        e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (!f.post_id) delete f.post_id;
+        try { await api('comments', { method: 'POST', body: f }); toast('Sent to Kora. Replies arrive here within a minute or two.'); repState.view = 'open'; load(); } catch (x) { toast(x.message, true); }
       });
-      v.querySelectorAll('[data-all]').forEach((b) => b.addEventListener('click', () => { repState.all = b.dataset.all === '1'; load(); }));
+      v.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { repState.view = b.dataset.view; load(); }));
+      wireFilters(v, repState, REPF, load);
       v.querySelectorAll('.cmt').forEach((el) => wireComment(el, comments.find((c) => String(c.id) === el.dataset.id), load));
+      v.querySelector('#cmore')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const r = await api(`comments?view=${repState.view}&offset=${shown.length}` + qsOf(repState, REPF) + (repState.post ? '&post_id=' + repState.post.id : ''));
+        shown = shown.concat(r.comments); const box = document.createElement('div'); box.innerHTML = r.comments.map(commentCard).join('');
+        box.querySelectorAll('.cmt').forEach((el) => wireComment(el, r.comments.find((c) => String(c.id) === el.dataset.id), load)); v.querySelector('#clist').append(...box.children);
+        if (!r.more) e.target.remove(); else e.target.disabled = false;
+      });
       if (waiting && tab === 'replies') setTimeout(() => { if (tab === 'replies' && document.body.contains(v.firstChild)) load().catch(() => {}); }, 15000);
     };
     await load();
   };
   function commentCard(c) {
     const fb = c.channel === 'facebook' && c.external_comment_id;
-    const st = { new: 'Kora is writing replies…', drafted: 'Replies ready', approved: 'Kora posts it within a minute', replied: 'Replied', posted: 'Posted on Facebook', skipped: 'Skipped', failed: 'Failed' }[c.status] || c.status;
-    return `<article class="card cmt" data-id="${c.id}"><div class="meta"><span class="pill terra">${esc(CNAME[c.channel] || c.channel)}</span><span class="pill ${['replied', 'posted'].includes(c.status) ? 'ok' : c.status === 'failed' ? 'bad' : ''}">${esc(st)}</span><span class="small muted">#${c.id} · ${ago(c.created_at)}${c.source === 'telegram' ? ' · from Telegram' : c.source === 'kora' ? ' · found by Kora' : ''}</span></div>
+    const byKora = c.replied_by === 'kora';
+    const st = { new: 'Kora is reading it…', drafted: c.decision === 'needs_emmanuel' ? 'Needs you' : 'Replies ready', approved: byKora ? 'Kora is posting her reply' : 'Kora posts it within a minute', replied: 'Replied', posted: byKora ? 'Kora replied on her own' : 'Posted on Facebook', skipped: byKora ? 'Kora left it' : 'Skipped', failed: 'Failed' }[c.status] || c.status;
+    return `<article class="card cmt" data-id="${c.id}"><div class="meta"><span class="pill terra">${esc(CNAME[c.channel] || c.channel)}</span><span class="pill ${['replied', 'posted'].includes(c.status) ? 'ok' : c.status === 'failed' ? 'bad' : c.decision === 'needs_emmanuel' && c.status === 'drafted' ? 'warn' : ''}">${esc(st)}</span><span class="small muted">#${c.id} · ${ago(c.created_at)}${c.source === 'telegram' ? ' · from Telegram' : c.source === 'kora' ? ' · found by Kora' : ''}</span></div>
+      ${c.attention && c.status !== 'posted' ? `<p class="note">${c.decision === 'no_reply' ? 'Why Kora left it' : 'Why it needs you'}: ${esc(c.attention)}</p>` : ''}
       <blockquote>${c.author ? `<b>${esc(c.author)}:</b> ` : ''}${esc(c.comment)}</blockquote>
-      ${c.post_body || c.post_ref ? `<p class="small muted">On: ${esc(String(c.post_body || c.post_ref).slice(0, 160))}</p>` : ''}
+      ${c.post_body || c.post_ref ? `<p class="small muted">On${c.post_published_at ? ' your post of ' + esc(fmtT(c.post_published_at)) : ''}: ${esc(String(c.post_body || c.post_ref).slice(0, 160))}</p>` : ''}
       ${c.error ? `<p class="error">${esc(c.error)}</p>` : ''}
-      ${c.chosen ? `<p class="small"><b>Your reply:</b> ${esc(c.chosen)}</p>` : ''}
+      ${c.chosen ? `<p class="small"><b>${byKora ? 'Kora’s reply' : 'Your reply'}:</b> ${esc(c.chosen)}</p>` : ''}
       ${(c.replies || []).length && ['drafted', 'failed', 'new'].includes(c.status) ? `<div class="opts">${c.replies.map((r, n) => `<div class="opt"><span class="small muted">${esc(r.label || 'Option ' + (n + 1))}</span><textarea rows="3" data-opt="${n}">${esc(r.text)}</textarea>
         <div class="row"><button class="btn ghost sm" data-copy="${n}">Copy</button>${fb ? `<button class="btn terra sm" data-post="${n}">Post this on Facebook</button>` : `<button class="btn fill sm" data-used="${n}">I replied with this</button>`}</div></div>`).join('')}</div>` : ''}
       ${['drafted', 'failed', 'new'].includes(c.status) ? `<div class="row"><input data-note placeholder="Not right? Tell Kora (e.g. warmer, shorter, ask a question)" style="flex:1;min-width:200px"><button class="btn ghost sm" data-redo>Try again</button><button class="btn danger sm" data-skip>No reply</button></div>` : ''}

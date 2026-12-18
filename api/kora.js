@@ -30,6 +30,8 @@ const DEFAULT_SETTINGS = {
   drafts_per_day: 3,
   quiet_hours: { from: '22:00', to: '06:30' },
   telegram_approvals: true,
+  // Kora answers Facebook comments by herself and brings only the ones that need Emmanuel (founder, 2026-12-18)
+  auto_reply: { facebook: true },
   platforms: {
     linkedin: { enabled: true, auto_publish: true, daily_cap: 1, times: ['08:30'] },
     x: { enabled: false, auto_publish: false, daily_cap: 2, times: ['09:00', '18:00'] },
@@ -86,6 +88,10 @@ const ensure = () => ready || (ready = (async () => {
     `CREATE TABLE IF NOT EXISTS kora_comments (id BIGSERIAL PRIMARY KEY, channel TEXT NOT NULL DEFAULT 'linkedin', post_id BIGINT, post_ref TEXT, author TEXT,
       comment TEXT NOT NULL DEFAULT '', context TEXT, replies JSONB NOT NULL DEFAULT '[]', chosen TEXT, status TEXT NOT NULL DEFAULT 'new', note TEXT,
       external_comment_id TEXT UNIQUE, external_reply_id TEXT, error TEXT, source TEXT NOT NULL DEFAULT 'admin', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`,
+    // who answered (kora | emmanuel), Kora's call on it (reply | needs_emmanuel | no_reply) and why it needs him
+    `ALTER TABLE kora_comments ADD COLUMN IF NOT EXISTS replied_by TEXT`,
+    `ALTER TABLE kora_comments ADD COLUMN IF NOT EXISTS decision TEXT`,
+    `ALTER TABLE kora_comments ADD COLUMN IF NOT EXISTS attention TEXT`,
     // what Kora learned each week; 'rule' rows change how it works and only count once Emmanuel approves them
     `CREATE TABLE IF NOT EXISTS kora_lessons (id BIGSERIAL PRIMARY KEY, week TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'lesson', text TEXT NOT NULL, evidence TEXT,
       status TEXT NOT NULL DEFAULT 'proposed', created_at BIGINT NOT NULL, decided_at BIGINT, source TEXT NOT NULL DEFAULT 'kora')`,
@@ -104,6 +110,7 @@ async function getSettings() {
   const merged = { ...DEFAULT_SETTINGS, ...s, platforms: { ...DEFAULT_SETTINGS.platforms }, series: { ...DEFAULT_SETTINGS.series } };
   for (const p of PLATFORMS) merged.platforms[p] = { ...DEFAULT_SETTINGS.platforms[p], ...(s.platforms?.[p] || {}) };
   for (const k of Object.keys(DEFAULT_SETTINGS.series)) merged.series[k] = { ...DEFAULT_SETTINGS.series[k], ...(s.series?.[k] || {}) };
+  merged.auto_reply = { ...DEFAULT_SETTINGS.auto_reply, ...(s.auto_reply || {}) };
   merged.approval_required = true; // never optional: every post is approved by Emmanuel
   return merged;
 }
@@ -202,14 +209,40 @@ const admin = {
     return { settings, counts: Object.fromEntries(counts.map(r => [r.status, r.n])), heartbeat: hb, accounts, next, errors, commands: cmds, publishedThisWeek: week?.n || 0, now: now() };
   },
   'GET posts': async (req) => {
-    const st = String(req.query.status || 'draft').split(',').filter(s => STATUSES.includes(s));
-    const plat = PLATFORMS.includes(req.query.platform) ? req.query.platform : null;
-    const before = int(req.query.before);
-    const rows = await q(`SELECT p.*, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views, m.captured_at AS metrics_at, m.source AS metrics_source
+    // Filters for pages that grow (founder, 2026-12-18): channel, series, format, a day or a month (Abuja; when it went out, is due or
+    // was written), words, "no numbers yet". Paged with offset; "more" says whether another page exists.
+    const Q = req.query; const st = String(Q.status || 'draft').split(',').filter(s => STATUSES.includes(s));
+    const plat = PLATFORMS.includes(Q.platform) ? Q.platform : null, ser = SERIES.includes(Q.series) ? Q.series : null, fmt = FORMATS.includes(Q.format) ? Q.format : null;
+    let from = null, to = null;
+    if (isDay(Q.day)) { from = dayStart(Q.day); to = from + 86400e3; }
+    else if (isMonth(Q.month)) { from = dayStart(Q.month + '-01'); to = dayStart(addDays(Q.month + '-28', 7).slice(0, 7) + '-01'); }
+    const words = str(String(Q.q || '').trim(), 100) || null;
+    const limit = Math.min(200, int(Q.limit) || 40), offset = Math.min(5000, int(Q.offset) || 0), before = int(Q.before);
+    const rows = await q(`SELECT p.*, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views, m.captured_at AS metrics_at, m.source AS metrics_source,
+        (SELECT count(*)::int FROM kora_comments c WHERE c.post_id = p.id) AS comment_rows
       FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
       WHERE p.status = ANY($1) AND ($2::text IS NULL OR p.platform=$2) AND ($3::bigint IS NULL OR p.id < $3)
-      ORDER BY ${st.includes('published') ? 'p.published_at DESC NULLS LAST,' : st.includes('approved') ? 'p.scheduled_for ASC NULLS FIRST,' : ''} p.id DESC LIMIT 40`, [st.length ? st : ['draft'], plat, before]);
-    return { posts: rows };
+        AND ($4::text IS NULL OR p.series=$4) AND ($5::text IS NULL OR p.format=$5)
+        AND ($6::bigint IS NULL OR COALESCE(p.published_at, p.scheduled_for, p.created_at) >= $6) AND ($7::bigint IS NULL OR COALESCE(p.published_at, p.scheduled_for, p.created_at) < $7)
+        AND ($8::text IS NULL OR strpos(lower(p.body), lower($8)) > 0 OR strpos(lower(COALESCE(p.title,'')), lower($8)) > 0) AND (NOT $9 OR m.post_id IS NULL)
+      ORDER BY ${st.includes('published') ? 'p.published_at DESC NULLS LAST,' : st.includes('approved') ? 'p.scheduled_for ASC NULLS FIRST,' : ''} p.id DESC LIMIT $10 OFFSET $11`,
+      [st.length ? st : ['draft'], plat, before, ser, fmt, from, to, words, Q.nonumbers === '1', limit + 1, offset]);
+    return { posts: rows.slice(0, limit), more: rows.length > limit };
+  },
+  // The numbers at the top of Published: what went out by series, channel, format and month, and what still has no numbers.
+  'GET published-stats': async () => {
+    const rows = await q(`SELECT p.platform, p.series, p.format, p.published_at, m.post_id IS NOT NULL AS has_numbers, COALESCE(m.impressions,0) AS impressions,
+        COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements
+      FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true WHERE p.status='published'`);
+    const group = (k) => { const m = {}; for (const r of rows) { const g = (m[r[k]] ||= { key: r[k], posts: 0, with_numbers: 0, impressions: 0, engagements: 0 }); g.posts++; if (r.has_numbers) { g.with_numbers++; g.impressions += Number(r.impressions); g.engagements += Number(r.engagements); } } return Object.values(m).sort((a, b) => b.posts - a.posts); };
+    const monthOf = (ms) => lagosDay(Number(ms)).slice(0, 7); const byMonth = {};
+    for (const r of rows) if (r.published_at) byMonth[monthOf(r.published_at)] = (byMonth[monthOf(r.published_at)] || 0) + 1;
+    const withN = rows.filter((r) => r.has_numbers);
+    const c = await one(`SELECT count(*)::int AS n, count(*) FILTER (WHERE replied_by='kora' AND status='posted')::int AS kora, count(*) FILTER (WHERE replied_by='emmanuel')::int AS him FROM kora_comments`);
+    return { total: rows.length, this_month: byMonth[lagosDay().slice(0, 7)] || 0, last_7d: rows.filter((r) => Number(r.published_at) > now() - 7 * 86400e3).length,
+      no_numbers: rows.length - withN.length, impressions: withN.reduce((t, r) => t + Number(r.impressions), 0), engagements: withN.reduce((t, r) => t + Number(r.engagements), 0),
+      by_series: group('series'), by_platform: group('platform'), by_format: group('format'),
+      by_month: Object.entries(byMonth).sort().slice(-12).map(([month, posts]) => ({ month, posts })), comments: c?.n || 0, kora_replies: c?.kora || 0, your_replies: c?.him || 0 };
   },
   'POST posts': async (req) => {
     const b = body(req); const text = str(b.body, 6000) || '';
@@ -292,6 +325,7 @@ const admin = {
       drafts_per_day: Math.min(12, Math.max(0, int(b.drafts_per_day) ?? cur.drafts_per_day)),
       quiet_hours: { from: time(b.quiet_hours?.from) ? b.quiet_hours.from : cur.quiet_hours.from, to: time(b.quiet_hours?.to) ? b.quiet_hours.to : cur.quiet_hours.to },
       telegram_approvals: b.telegram_approvals !== false, platforms: {}, series: {},
+      auto_reply: { facebook: b.auto_reply ? b.auto_reply.facebook !== false : cur.auto_reply.facebook !== false },
     };
     for (const p of PLATFORMS) { const x = b.platforms?.[p] || {}; next.platforms[p] = { enabled: !!x.enabled, auto_publish: !!x.auto_publish, daily_cap: Math.min(10, Math.max(0, int(x.daily_cap) ?? 1)), times: (Array.isArray(x.times) ? x.times : []).filter(time).slice(0, 6) }; }
     for (const k of Object.keys(DEFAULT_SETTINGS.series)) { const x = b.series?.[k] || {}; next.series[k] = { enabled: !!x.enabled, per_week: Math.min(14, Math.max(0, int(x.per_week) ?? 1)) }; }
@@ -312,7 +346,7 @@ const admin = {
     if (!c) throw Object.assign(new Error('Not found'), { status: 404 });
     return { command: c };
   },
-  'GET ideas': async () => ({ ideas: await q(`SELECT * FROM kora_ideas ORDER BY (used_at IS NOT NULL), id DESC LIMIT 200`) }),
+  'GET ideas': async () => ({ ideas: await q(`SELECT * FROM kora_ideas ORDER BY (used_at IS NOT NULL), id DESC LIMIT 500`) }),
   'POST ideas': async (req) => {
     const b = body(req); const text = str(b.text, 4000) || '';
     if (text.trim().length < 3) throw Object.assign(new Error('Write the idea first.'), { status: 400 });
@@ -385,9 +419,17 @@ const admin = {
     return { ok: true };
   },
   'GET comments': async (req) => {
-    const open = req.query.status !== 'all';
-    return { comments: await q(`SELECT c.*, p.platform AS post_platform, LEFT(p.body, 200) AS post_body FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id
-      ${open ? "WHERE c.status IN ('new','drafted','approved','failed')" : ''} ORDER BY c.id DESC LIMIT 60`) };
+    // view: open | attention (needs you) | kora (Kora answered) | all; channel; the post, or the day that post went out; words. Paged by offset.
+    const Q = req.query; const view = pick(Q.view || (Q.status === 'all' ? 'all' : 'open'), ['open', 'attention', 'kora', 'all'], 'open');
+    const where = { open: "c.status IN ('new','drafted','approved','failed')", attention: "c.decision='needs_emmanuel' AND c.status IN ('new','drafted','failed')", kora: "c.replied_by='kora'", all: 'true' }[view];
+    const ch = CHANNELS.includes(Q.channel) ? Q.channel : null; const post = int(Q.post_id); const words = str(String(Q.q || '').trim(), 100) || null;
+    const from = isDay(Q.day) ? dayStart(Q.day) : null; const offset = Math.min(5000, int(Q.offset) || 0);
+    const rows = await q(`SELECT c.*, p.platform AS post_platform, LEFT(p.body, 200) AS post_body, p.published_at AS post_published_at FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id
+      WHERE ${where} AND ($1::text IS NULL OR c.channel=$1) AND ($2::bigint IS NULL OR c.post_id=$2) AND ($3::bigint IS NULL OR (p.published_at >= $3 AND p.published_at < $3 + 86400000))
+        AND ($4::text IS NULL OR strpos(lower(c.comment), lower($4)) > 0 OR strpos(lower(COALESCE(c.author,'')), lower($4)) > 0 OR strpos(lower(COALESCE(c.chosen,'')), lower($4)) > 0)
+      ORDER BY c.id DESC LIMIT 61 OFFSET $5`, [ch, post, from, words, offset]);
+    const att = await one(`SELECT count(*)::int AS n FROM kora_comments WHERE decision='needs_emmanuel' AND status IN ('new','drafted','failed')`);
+    return { comments: rows.slice(0, 60), more: rows.length > 60, attention: att?.n || 0 };
   },
   'POST comments': async (req) => {
     const b = body(req); const text = str(b.comment, 3000) || '';
@@ -399,13 +441,13 @@ const admin = {
   'PATCH comment': async (req) => {
     const b = body(req); const c = await one(`SELECT * FROM kora_comments WHERE id=$1`, [int(b.id)]); const t = now();
     if (!c) throw Object.assign(new Error('That comment no longer exists.'), { status: 404 });
-    if (b.action === 'replied') await q(`UPDATE kora_comments SET status='replied', chosen=COALESCE($2, chosen), updated_at=$3 WHERE id=$1`, [c.id, str(b.reply, 3000), t]);
+    if (b.action === 'replied') await q(`UPDATE kora_comments SET status='replied', replied_by='emmanuel', chosen=COALESCE($2, chosen), updated_at=$3 WHERE id=$1`, [c.id, str(b.reply, 3000), t]);
     else if (b.action === 'skip') await q(`UPDATE kora_comments SET status='skipped', updated_at=$2 WHERE id=$1`, [c.id, t]);
     else if (b.action === 'redo') await q(`UPDATE kora_comments SET status='new', note=$2, error=NULL, updated_at=$3 WHERE id=$1`, [c.id, str(b.note, 1000), t]);
     else if (b.action === 'post') { // Facebook only: Kora posts this reply under the comment as the Page
       if (c.channel !== 'facebook' || !c.external_comment_id) throw Object.assign(new Error('Kora can only post replies on Facebook. Copy it and post it yourself.'), { status: 400 });
       const reply = str(b.reply, 3000) || ''; if (reply.trim().length < 2) throw Object.assign(new Error('Write the reply first.'), { status: 400 });
-      await q(`UPDATE kora_comments SET status='approved', chosen=$2, error=NULL, updated_at=$3 WHERE id=$1 AND status IN ('drafted','failed','new')`, [c.id, reply, t]);
+      await q(`UPDATE kora_comments SET status='approved', replied_by='emmanuel', chosen=$2, error=NULL, updated_at=$3 WHERE id=$1 AND status IN ('drafted','failed','new')`, [c.id, reply, t]);
     } else throw Object.assign(new Error('Unknown action'), { status: 400 });
     return { ok: true };
   },
@@ -458,7 +500,7 @@ const worker = {
     const needPlan = !has(month) ? month : Number(today.slice(8)) >= 24 && !has(nextMonth) ? nextMonth : null;
     const planItems = await q(`SELECT * FROM kora_plan_items WHERE status='planned' AND day >= $1 AND day <= $2 ORDER BY day, slot_time NULLS LAST, id LIMIT 30`, [addDays(today, -1), addDays(today, 3)]);
     const comments = await q(`SELECT c.*, LEFT(p.body, 1200) AS post_body FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id WHERE c.status='new' ORDER BY c.id LIMIT 5`);
-    const fbReplies = await q(`SELECT id, external_comment_id, chosen FROM kora_comments WHERE status='approved' AND channel='facebook' AND external_comment_id IS NOT NULL ORDER BY id LIMIT 5`);
+    const fbReplies = await q(`SELECT id, external_comment_id, chosen, replied_by, author, LEFT(comment, 300) AS comment FROM kora_comments WHERE status='approved' AND channel='facebook' AND external_comment_id IS NOT NULL ORDER BY id LIMIT 5`);
     const lessons = await q(`SELECT kind, text FROM kora_lessons WHERE status='approved' ORDER BY id DESC LIMIT 40`);
     const tracked = await q(`SELECT id, platform, external_id, published_at FROM kora_posts WHERE status='published' AND external_id IS NOT NULL AND platform IN ('facebook','x') AND published_at > $1 ORDER BY id DESC LIMIT 40`, [t - 30 * 86400e3]);
     return { settings, commands, due, ideas, recent, waitingDrafts: drafts?.n || 0, now: t, today, week: isoWeek(today), needPlan, plans, planItems, comments, fbReplies, lessons, tracked };
@@ -561,11 +603,16 @@ const worker = {
     return { ok: true };
   },
   'POST worker/comment-replies': async (req) => {
+    // Kora's call on a comment: reply (auto_text = the reply Kora posts herself, Facebook only), needs_emmanuel (waits for him, with
+    // the reason in attention), no_reply (spam, abuse; skip = close it). Without a decision it waits for him as before.
     const b = body(req); const id = int(b.id); const t = now();
+    const decision = pick(b.decision, ['reply', 'needs_emmanuel', 'no_reply'], null), auto = str(b.auto_text, 3000) || null;
+    const status = auto ? 'approved' : decision === 'no_reply' && b.skip ? 'skipped' : 'drafted';
     if (b.error) await q(`UPDATE kora_comments SET status='failed', error=$2, updated_at=$3 WHERE id=$1`, [id, str(b.error, 500), t]);
-    else await q(`UPDATE kora_comments SET status='drafted', replies=$2, comment=COALESCE(NULLIF($3,''), comment), author=COALESCE($4, author), error=NULL, updated_at=$5 WHERE id=$1`,
-      [id, JSON.stringify((Array.isArray(b.replies) ? b.replies : []).slice(0, 4)), str(b.comment, 3000) || '', str(b.author, 120), t]);
-    return { ok: true };
+    else await q(`UPDATE kora_comments SET status=$6, replies=$2, comment=COALESCE(NULLIF($3,''), comment), author=COALESCE($4, author), error=NULL, updated_at=$5,
+        decision=$7, attention=$8, chosen=COALESCE($9, chosen), replied_by=CASE WHEN $10 THEN 'kora' ELSE replied_by END WHERE id=$1`,
+      [id, JSON.stringify((Array.isArray(b.replies) ? b.replies : []).slice(0, 4)), str(b.comment, 3000) || '', str(b.author, 120), t, status, decision, str(b.attention, 500), auto, status !== 'drafted']);
+    return { ok: true, status };
   },
   'POST worker/comment-new': async (req) => { // a comment that reached Kora by Telegram (text or screenshot), already answered
     const b = body(req); const t = now();
@@ -591,7 +638,7 @@ const worker = {
     const text = b.action === 'custom' ? str(b.text, 3000) : (c.replies || [])[int(b.n)]?.text;
     if (!text) throw Object.assign(new Error('No such reply option.'), { status: 400 });
     const fb = c.channel === 'facebook' && c.external_comment_id;
-    await q(`UPDATE kora_comments SET status=$2, chosen=$3, updated_at=$4 WHERE id=$1`, [c.id, fb ? 'approved' : 'replied', text, t]);
+    await q(`UPDATE kora_comments SET status=$2, chosen=$3, replied_by='emmanuel', updated_at=$4 WHERE id=$1`, [c.id, fb ? 'approved' : 'replied', text, t]);
     return { ok: true, status: fb ? 'approved' : 'replied', text };
   },
   'POST worker/comment-posted': async (req) => {
