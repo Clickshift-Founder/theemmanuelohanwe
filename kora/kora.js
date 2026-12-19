@@ -4,7 +4,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
   const PNAME = { linkedin: 'LinkedIn', x: 'X', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' };
-  const SNAME = { bitya: 'ClickThinking with Bitya', from2045: 'From 2045', build_notes: 'Build notes', money_truths: 'Money truths', nations: 'Letters to nations', sunday: 'Sunday', other: 'Other' };
+  const SNAME = { bitya: 'ClickThinking with Bitya', from2045: 'From 2045', build_notes: 'Build notes', money_truths: 'Money truths', nations: 'Letters to nations', sunday: 'Sunday', better: 'Better every day', work: 'The future of work', other: 'Other' };
   const fmtT = (ms) => ms ? new Date(Number(ms)).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
   const ago = (ms) => { if (!ms) return 'never'; const s = (Date.now() - Number(ms)) / 1000; if (s < 90) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; return Math.round(s / 86400) + ' days ago'; };
   const num = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'));
@@ -177,7 +177,9 @@
       ${s === 'published' ? `<p class="small">Published ${fmtT(p.published_at)}${p.external_url ? ` · <a href="${esc(p.external_url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''}</p>
         <div class="nums">${['impressions', 'reactions', 'comments', 'shares', 'clicks', 'saves', 'video_views'].map((k) => `<label>${k.replace('_', ' ')}<input inputmode="numeric" name="${k}" value="${p[k] ?? ''}" placeholder="—"></label>`).join('')}</div>
         <div class="row"><button class="btn ghost" data-act="numbers">Save numbers</button><span class="small muted">${p.metrics_at ? 'Last numbers ' + ago(p.metrics_at) + (p.metrics_source === 'admin' ? ', typed in' : ', from the platform') : 'No numbers yet'}</span></div>
-        <div class="row"><button class="btn ghost" data-act="comments">${p.comment_rows ? `Comments (${p.comment_rows})` : 'Reply to a comment on this post'}</button></div>` : ''}
+        <div class="row"><button class="btn ghost" data-act="comments">${p.comment_rows ? `Comments (${p.comment_rows})` : 'Reply to a comment on this post'}</button></div>
+        <label class="small helped">What helped this post? (optional)<input data-helped maxlength="500" value="${esc(p.helped || '')}" placeholder="e.g. I tagged CBN Nigeria after posting"></label>
+        <div class="row"><button class="btn ghost sm" data-act="helped">Save what helped</button><span class="small muted">So Kora learns the tactic, not only the topic.</span></div>` : ''}
       <div class="row">
         ${['draft', 'failed'].includes(s) ? `<button class="btn terra" data-act="approve">Approve</button>` : ''}
         ${['draft', 'approved', 'failed'].includes(s) ? `<button class="btn ghost" data-act="edit">Edit</button><button class="btn ghost" data-act="when">Pick a time</button><button class="btn ghost" data-act="post_now">Post now</button>` : ''}
@@ -226,6 +228,7 @@
         if (a === 'unapprove') return patch({ action: 'unapprove' }, 'Back in drafts');
         if (a === 'copy') { try { await navigator.clipboard.writeText(p.body); toast('Copied'); } catch { toast('Copy blocked by the browser', true); } return; }
         if (a === 'numbers') { const d = {}; el.querySelectorAll('.nums input').forEach((i) => (d[i.name] = i.value)); try { await api('metrics', { method: 'POST', body: { post_id: p.id, ...d } }); toast('Numbers saved'); } catch (e) { toast(e.message, true); } return; }
+        if (a === 'helped') return patch({ action: 'helped', text: el.querySelector('[data-helped]').value }, 'Saved. Kora will count it');
         if (a === 'when') {
           if (el.querySelector('.when')) return;
           const w = document.createElement('div'); w.className = 'row when';
@@ -590,12 +593,15 @@
       <details ${plan.status === 'approved' ? '' : 'open'}><summary>Kora’s thinking behind this plan</summary><div class="thinking">${esc(plan.thinking || '').split(/\n{2,}/).map((p) => `<p>${p}</p>`).join('')}</div></details>
       <div class="plangrid">${list('Goals', s.goals)}${s.weekly_focus?.length ? `<div><h4>Week by week</h4><ul>${s.weekly_focus.map((w) => `<li><b>${esc(w.week)}:</b> ${esc(w.focus)}</li>`).join('')}</ul></div>` : ''}
         ${list('What the posts draw on', s.resources)}${s.video_plan ? `<div><h4>Videos</h4><p class="small">${esc(s.video_plan)}</p></div>` : ''}${list('What Kora needs from you', s.asks)}
+        ${s.radar?.length ? `<div class="wide"><h4>News and trends Kora is watching${s.radar_at ? ` <span class="muted small">(${ago(s.radar_at)})</span>` : ''}</h4><ul>${s.radar.map((r) => `<li><b>${/^https:\/\//.test(r.url || '') ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(r.headline)}</a>` : esc(r.headline)}</b> <span class="muted">${esc(r.source)}${r.date ? ', ' + esc(r.date) : ''}</span><br>${esc(r.angle)}</li>`).join('')}</ul></div>` : ''}
         ${s.key_days?.length ? `<div><h4>Key days</h4><ul>${s.key_days.map((k) => `<li>${esc(dayName(k.date))}: ${esc(k.name)}</li>`).join('')}</ul></div>` : ''}</div>
       <label class="small">Your notes for Kora (she follows them when she plans again)<textarea data-notes rows="3" placeholder="e.g. more videos, nothing on Kobocent in week 2, mark the AYTEI talk">${esc(plan.notes || '')}</textarea></label>
       <div class="row">${plan.status !== 'approved' ? '<button class="btn terra" data-plan="approve">Approve the plan</button>' : ''}<button class="btn ghost" data-plan="notes">Save notes</button><button class="btn ghost" data-plan="replan">Plan again with my notes</button></div>
-      <p class="small muted">Approving tells Kora the month is right. Every post she drafts from it still waits for your approval before it goes out. Edit or move single posts below.</p></div>`;
+      <div class="row" style="margin-top:10px"><button class="btn ghost" data-cmd="scan_news">Scan the news now</button><button class="btn ghost" data-cmd="video_scripts">Send me the video scripts</button></div>
+      <p class="small muted">The posts are already in the calendar below, and Kora drafts each one the day before. Approving tells Kora the month is right, and sends every video script to your Telegram so you can record the voice-overs. Every post she drafts from it still waits for your approval before it goes out. Edit or move single posts below.</p></div>`;
   }
   function wirePlan(v, plan, month, reload) {
+    v.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', async () => { b.disabled = true; try { await api('command', { method: 'POST', body: { command: b.dataset.cmd } }); toast(b.dataset.cmd === 'scan_news' ? 'Kora is reading the news. Refresh in a few minutes.' : 'Scripts arrive on Telegram in a few minutes.'); } catch (e) { toast(e.message, true); b.disabled = false; } }));
     v.querySelectorAll('[data-plan]').forEach((b) => b.addEventListener('click', async () => {
       const a = b.dataset.plan; const notes = v.querySelector('[data-notes]')?.value;
       b.disabled = true;
@@ -614,6 +620,7 @@
       <div class="row"><select data-f="platform">${opts(PLATFORMS, PNAME, it.platform)}</select><select data-f="series">${opts(Object.keys(SNAME), SNAME, it.series)}</select><select data-f="format">${opts(FORMATS, FNAME, it.format)}</select></div>
       <label class="small">What the post is about<textarea data-f="topic" rows="3">${esc(it.topic || '')}</textarea></label>
       <p class="small muted">${it.id ? (it.why ? 'Kora’s reason: ' + esc(it.why) : '') : 'Kora drafts it the day before, in your voice, and it waits for your approval.'} Empty time = the platform’s first posting time (${esc(times(it.platform)[0] || '09:00')}).</p>
+      ${it.script ? `<details class="script"><summary>Video script (read this for the voice note)</summary>${[it.script.hook_caption || it.script.hook, ...(it.script.scenes || []).map((x) => x.caption || x.on_screen), it.script.cta].filter(Boolean).map((l) => `<p>${esc(l)}</p>`).join('')}<p class="small muted">Record it in Telegram: reply to this script there, or send the voice note and pick the video. Changing the topic, series or format makes Kora write a new script.</p></details>` : it.id && it.format === 'video' ? `<p class="small muted">${it.trending ? 'The script comes with the draft: this one follows that week’s news.' : 'The script is written once you approve the plan.'}</p>` : ''}
       <div class="row"><button class="btn fill" data-save>${it.id ? 'Save' : 'Add to the plan'}</button>${it.id ? '<button class="btn danger" data-drop>Drop it</button>' : ''}<button class="btn ghost" data-cancel>Cancel</button></div></div>`;
     const val = () => Object.fromEntries([...box.querySelectorAll('[data-f]')].map((x) => [x.dataset.f, x.value]));
     box.querySelector('[data-cancel]').addEventListener('click', () => (box.innerHTML = ''));

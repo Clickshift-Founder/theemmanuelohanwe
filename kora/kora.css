@@ -242,3 +242,9 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; fo
 .pp > span { display: grid; gap: 4px; min-width: 0; }
 .pp:has(input:checked) { border-color: var(--terra); }
 .cmt .note { font-size: 13.5px; color: var(--warn); margin: 6px 0; }
+
+.plangrid .wide { grid-column: 1 / -1; }
+.plangrid .wide li { margin-bottom: 8px; overflow-wrap: anywhere; }
+.helped { display: block; margin-top: 10px; }
+.script { margin: 8px 0; }
+.script summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
