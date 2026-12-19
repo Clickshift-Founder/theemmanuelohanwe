@@ -389,7 +389,10 @@ const admin = {
       WHERE i.day >= $1 AND i.day <= $2 AND i.status <> 'dropped' ORDER BY i.day, i.slot_time NULLS LAST, i.id`, [from, to]);
     const months = [...new Set([from.slice(0, 7), to.slice(0, 7)])];
     const plans = await q(`SELECT month, status, thinking, summary, notes, updated_at, approved_at FROM kora_plans WHERE month = ANY($1)`, [months]);
-    return { from, to, today: lagosDay(), posts, items, plans, settings: await getSettings() };
+    // the newest "plan this month" request per month, so the page can show that Kora is working on it
+    const planJobs = await q(`SELECT DISTINCT ON (args->>'month') id, args->>'month' AS month, status, result, created_at, taken_at, done_at FROM kora_commands
+      WHERE command='plan_month' AND args->>'month' = ANY($1) AND created_at > $2 ORDER BY args->>'month', id DESC`, [months, now() - 86400e3]);
+    return { from, to, today: lagosDay(), posts, items, plans, planJobs, now: now(), settings: await getSettings() };
   },
   'GET plan': async (req) => {
     const month = isMonth(req.query.month) ? req.query.month : lagosDay().slice(0, 7);
@@ -402,7 +405,8 @@ const admin = {
     else if (b.action === 'notes') { await q(`UPDATE kora_plans SET notes=$2, updated_at=$3 WHERE month=$1`, [month, str(b.notes, 3000), t]); }
     else if (b.action === 'replan') {
       await q(`UPDATE kora_plans SET notes=COALESCE($2, notes), updated_at=$3 WHERE month=$1`, [month, str(b.notes, 3000), t]);
-      await q(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ('plan_month', $1, $2, 'admin')`, [JSON.stringify({ month }), t]);
+      const waiting = await one(`SELECT id FROM kora_commands WHERE command='plan_month' AND status='queued' AND args->>'month'=$1 LIMIT 1`, [month]); // two taps, one plan
+      if (!waiting) await q(`INSERT INTO kora_commands (command, args, created_at, source) VALUES ('plan_month', $1, $2, 'admin')`, [JSON.stringify({ month }), t]);
       await log('info', 'plan', `Kora asked to plan ${month} again`);
     } else throw Object.assign(new Error('Unknown action'), { status: 400 });
     return { ok: true };

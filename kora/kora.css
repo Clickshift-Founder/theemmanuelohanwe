@@ -248,3 +248,11 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; fo
 .helped { display: block; margin-top: 10px; }
 .script { margin: 8px 0; }
 .script summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; }
+
+/* "Kora is planning" banner (Calendar) */
+.job { display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px; margin: 0 0 16px; border-radius: 14px; background: var(--espresso); color: #F5EFE6; }
+.job p { margin: 4px 0 0; font-size: 14px; line-height: 1.5; }
+.job.ok { background: #E6EDDF; color: #2C3F24; } .job.bad { background: #F6DFD8; color: #6E2A18; }
+.job i { flex: none; width: 22px; height: 22px; margin-top: 2px; border-radius: 50%; border: 3px solid rgba(245,239,230,.3); border-top-color: #F5EFE6; animation: jobspin 1s linear infinite; }
+@keyframes jobspin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .job i { animation: none; } }

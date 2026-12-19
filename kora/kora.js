@@ -398,11 +398,19 @@
     v.innerHTML = `<div class="card"><h2>Give Kora something to say</h2><p class="muted small">A story, an opinion, a number, something Bitya asked. Kora turns these into drafts and marks them used.</p>
       <textarea id="it" placeholder="e.g. Today a customer asked why her transfer was instant. The answer is a lesson for every central bank…" style="min-height:120px"></textarea>
       <div class="row" style="margin-top:10px"><select id="is" style="max-width:240px"><option value="">Any series</option>${Object.keys(SNAME).map((x) => `<option value="${x}">${SNAME[x]}</option>`).join('')}</select><button class="btn fill" id="ia">Add idea</button></div></div>
+      <div class="card"><h2>Your build moments</h2><p class="muted small">What was hardest, and what you’re proudest of. Say what happened, how it felt and what changed. Kora writes each one as a Build notes post in your voice, and you approve it first.</p>
+        ${[['hard', 'My hardest build moment', 'e.g. Deposits stopped for days with no error at all. The cause was a domain that had expired…'], ['proud', 'My proudest build moment', 'e.g. If someone’s phone is stolen, one tap now stops all money leaving…']].map(([k, l, ph]) => `<label>${l}<textarea data-moment="${k}" maxlength="1500" placeholder="${ph}" style="min-height:96px"></textarea></label><div class="row" style="margin:8px 0 14px"><button class="btn fill" data-moment-save="${k}" data-label="${l}">Give it to Kora</button></div>`).join('')}</div>
       <div class="filters">${[['new', 'Not used yet'], ['used', 'Used'], ['all', 'All']].map(([k, l]) => `<button aria-pressed="${k === ideaState.show}" data-show="${k}">${l} (${n(k)})</button>`).join('')}</div>
       ${allIdeas.length > 5 ? filterBar(ideaState, ['series', 'q']) : ''}
       ${ideas.length ? `<div class="card"><ul class="list">${ideas.map((i) =>`<li class="li"><div class="row"><span class="pill ${i.used_at ? 'ok' : ''}">${i.used_at ? 'used' : 'new'}</span>${i.series ? `<span class="pill">${esc(SNAME[i.series] || i.series)}</span>` : ''}<span class="small muted">${ago(i.created_at)}</span></div><span style="white-space:pre-wrap">${esc(i.text)}</span>${i.used_at ? '' : `<div><button class="btn danger" data-del="${i.id}" >Delete</button></div>`}</li>`).join('')}</ul></div>` : `<p class="empty">${allIdeas.length ? 'Nothing matches.' : 'No ideas yet.'}</p>`}`;
     v.querySelectorAll('[data-show]').forEach((b) => b.addEventListener('click', () => { ideaState.show = b.dataset.show; VIEWS.ideas(v); }));
     wireFilters(v, ideaState, ['series', 'q'], () => VIEWS.ideas(v));
+    v.querySelectorAll('[data-moment-save]').forEach((b) => b.addEventListener('click', async () => {
+      const box = v.querySelector(`[data-moment="${b.dataset.momentSave}"]`); const text = box.value.trim(); if (text.length < 20) { toast('Write a little more first.', true); return; }
+      b.disabled = true;
+      try { await api('ideas', { method: 'POST', body: { text: `${b.dataset.label}: ${text}`, series: 'build_notes' } }); toast('Kora has it'); box.value = ''; const other = [...v.querySelectorAll('[data-moment]')].find((x) => x.value.trim()); if (other) b.disabled = false; else VIEWS.ideas(v); }
+      catch (e) { toast(e.message, true); b.disabled = false; }
+    }));
     v.querySelector('#ia').addEventListener('click', async () => { try { await api('ideas', { method: 'POST', body: { text: v.querySelector('#it').value, series: v.querySelector('#is').value || null } }); toast('Idea saved'); VIEWS.ideas(v); } catch (e) { toast(e.message, true); } });
     v.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => { if (!confirmInline(b, 'Tap again')) return; await api('idea?id=' + b.dataset.del, { method: 'DELETE' }); VIEWS.ideas(v); }));
   };
@@ -559,7 +567,8 @@
           <p class="small muted">Dots: <span class="dot plan"></span> planned · <span class="dot"></span> waiting for you · <span class="dot ok"></span> approved or published · <span class="dot bad"></span> failed. Tap a day.</p>
           ${cal.open && cal.open.slice(0, 7) === month ? dayBlock(cal.open) : ''}`;
       }
-      v.innerHTML = `${planCard(plan, month, d.today)}
+      const job = (d.planJobs || []).find((j) => j.month === month);
+      v.innerHTML = `${jobBanner(job, month, d.now)}${planCard(plan, month, d.today)}
         <div class="card calbar"><div class="row"><div class="seg"><button aria-pressed="${cal.view === 'week'}" data-v="week">Week</button><button aria-pressed="${cal.view === 'month'}" data-v="month">Month</button></div>
           <button class="btn ghost sm" data-nav="-1" aria-label="Earlier">‹</button><b class="range">${esc(range)}</b><button class="btn ghost sm" data-nav="1" aria-label="Later">›</button><button class="btn ghost sm" data-nav="0">Today</button></div>
           <div class="filters">${chips}</div></div>
@@ -580,10 +589,37 @@
         box.querySelector('[data-go]')?.addEventListener('click', () => go('queue'));
       }));
       wirePlan(v, plan, month, load);
+      watchPlan(v, job, month, load);
     };
     await load();
   };
 
+  // "Is Kora planning?" The newest plan request for this month, shown above the plan and kept up to date while she works.
+  const jobBusy = (j) => !!j && (j.status === 'queued' || j.status === 'taken');
+  const jobStuck = (j, t) => jobBusy(j) && t - Number(j.taken_at || j.created_at) > (j.status === 'taken' ? 45 : 10) * 60e3;
+  function jobText(j, month, t) {
+    const name = esc(monthName(month)); const mins = Math.max(0, Math.floor((t - Number(j.taken_at || j.created_at)) / 60e3)); const since = mins < 1 ? 'just now' : mins + ' min ago';
+    if (jobStuck(j, t)) return ['bad', `Kora hasn’t finished planning ${name}`, j.status === 'taken' ? `She started ${since}, which is too long. The worker probably restarted halfway. Tap “Plan again with my notes” once more.` : `She hasn’t picked this up (asked ${since}). Check “Last check-in” on Today: the worker may be stopped.`];
+    if (j.status === 'queued') return ['busy', `Sent to Kora: plan ${name}`, 'She checks for new requests every minute, then starts.'];
+    if (j.status === 'taken') return ['busy', `Kora is planning ${name} now`, `Started ${since}. She reads your notes, the numbers and the news, so it takes several minutes. You can leave this page: Telegram tells you when it’s ready. The plan below is still the old one.`];
+    if (j.status === 'failed') return ['bad', `Kora couldn’t plan ${name}`, esc(j.result || 'No reason was given.') + ' The plan below has not changed. You can try again.'];
+    return ['ok', `New plan for ${name} is ready`, `Finished ${ago(j.done_at)}. ${esc(j.result || '')}`];
+  }
+  const jobInner = (j, month, t) => { const [k, h, p] = jobText(j, month, t); return `<div class="job ${k}" role="status">${k === 'busy' ? '<i aria-hidden="true"></i>' : ''}<div><b>${h}</b><p>${p}</p></div></div>`; };
+  const jobBanner = (j, month, t) => (j ? `<div data-job>${jobInner(j, month, Number(t) || Date.now())}</div>` : '');
+  function watchPlan(v, job, month, reload) {
+    const box = v.querySelector('[data-job]'); if (!box || !jobBusy(job)) return;
+    v.querySelectorAll('[data-plan="replan"]').forEach((b) => { b.disabled = !jobStuck(job, Date.now()); if (b.disabled) b.textContent = 'Kora is planning…'; });
+    const tick = async () => {
+      if (!document.body.contains(box)) return; // another page or month is open
+      let c = null; try { c = (await api('command?id=' + job.id)).command; } catch { /* try again */ }
+      if (!document.body.contains(box)) return;
+      if (c && !jobBusy(c)) { toast(c.status === 'done' ? 'Kora’s new plan is ready' : 'Kora couldn’t finish the plan', c.status !== 'done'); return reload(); }
+      if (c) { const t = Date.now(); box.innerHTML = jobInner(c, month, t); if (jobStuck(c, t)) v.querySelectorAll('[data-plan="replan"]').forEach((b) => { b.disabled = false; b.textContent = 'Plan again with my notes'; }); }
+      setTimeout(tick, 10000);
+    };
+    setTimeout(tick, 10000);
+  }
   function planCard(plan, month, today) {
     if (!plan) return `<div class="card plan"><h2>${esc(monthName(month))}</h2><p class="muted">${month >= today.slice(0, 7) ? 'Kora has not planned this month yet. She plans each month on her own (the next month from the 24th), or now if you ask.' : 'No plan was kept for this month.'}</p>
       ${month >= today.slice(0, 7) ? `<div class="row"><button class="btn terra" data-plan="replan">Plan ${esc(monthName(month))} now</button></div><p class="small muted">Takes a few minutes. Kora reads last month’s numbers, the key days, your ideas and the news.</p>` : ''}</div>`;
@@ -607,7 +643,7 @@
       b.disabled = true;
       try {
         if (!plan && a === 'replan') { await api('command', { method: 'POST', body: { command: 'plan_month', args: { month } } }); toast('Kora is planning ' + monthName(month) + '. You get a Telegram message when it’s ready.'); }
-        else { await api('plan', { method: 'PATCH', body: { month, action: a, notes } }); toast(a === 'approve' ? 'Plan approved' : a === 'notes' ? 'Notes saved' : 'Kora is planning again with your notes'); }
+        else { await api('plan', { method: 'PATCH', body: { month, action: a, notes } }); toast(a === 'approve' ? 'Plan approved' : a === 'notes' ? 'Notes saved' : 'Sent to Kora. Progress shows at the top.'); if (a === 'replan') v.scrollIntoView({ block: 'start' }); }
         reload();
       } catch (e) { toast(e.message, true); b.disabled = false; }
     }));
