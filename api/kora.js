@@ -19,6 +19,8 @@ const q = async (text, params = []) => { const s = db(); return s.query ? s.quer
 const one = async (text, params) => (await q(text, params))[0] || null;
 const now = () => Date.now();
 
+// What a video sounds like: 'own' (his recording), 'clone' (his cloned voice), 'none' (captions and music); null when not a video.
+const VOICE_KIND = `(CASE WHEN p.format='video' THEN COALESCE(p.media->0->>'voice_kind', CASE p.media->0->>'voice' WHEN 'true' THEN 'own' WHEN 'false' THEN 'none' END) END) AS voice_kind`;
 const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
 const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'sunday', 'better', 'work', 'other'];
 const FORMATS = ['text', 'image', 'carousel', 'video', 'thread'];
@@ -314,7 +316,7 @@ const admin = {
     const days = Math.min(365, int(req.query.days) || 30); const since = now() - days * 86400e3;
     const latest = `SELECT DISTINCT ON (post_id) * FROM kora_metrics ORDER BY post_id, captured_at DESC`;
     const rows = await q(`SELECT p.id, p.platform, p.series, p.published_at, COALESCE(m.impressions,0) AS impressions, COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements,
-      COALESCE(m.clicks,0) AS clicks, m.post_id IS NOT NULL AS has_numbers FROM kora_posts p LEFT JOIN (${latest}) m ON m.post_id=p.id WHERE p.status='published' AND p.published_at > $1`, [since]);
+      COALESCE(m.clicks,0) AS clicks, m.post_id IS NOT NULL AS has_numbers, ${VOICE_KIND} FROM kora_posts p LEFT JOIN (${latest}) m ON m.post_id=p.id WHERE p.status='published' AND p.published_at > $1`, [since]);
     const followers = await q(`SELECT DISTINCT ON (platform) platform, count, at FROM kora_followers ORDER BY platform, at DESC`);
     const firstF = await q(`SELECT DISTINCT ON (platform) platform, count, at FROM kora_followers WHERE at > $1 ORDER BY platform, at ASC`, [since]);
     return { days, posts: rows, followers, followersStart: firstF, now: now() };
@@ -617,7 +619,7 @@ const worker = {
   'POST worker/review-data': async () => { // the last 4 weeks, for the weekly self-review and the monthly plan
     const since = now() - 28 * 86400e3;
     const posts = await q(`SELECT p.id, p.platform, p.series, p.format, p.status, p.approved_via, p.source, p.helped, LEFT(p.body, 700) AS body, LEFT(p.original_body, 700) AS original_body,
-        p.created_at, p.published_at, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views
+        p.created_at, p.published_at, m.impressions, m.reactions, m.comments, m.shares, m.clicks, m.saves, m.video_views, ${VOICE_KIND}
       FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
       WHERE p.created_at > $1 ORDER BY p.id DESC LIMIT 120`, [since]);
     const comments = await q(`SELECT channel, status, LEFT(comment, 300) AS comment, LEFT(chosen, 300) AS chosen FROM kora_comments WHERE created_at > $1 ORDER BY id DESC LIMIT 40`, [since]);
