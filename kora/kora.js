@@ -253,7 +253,8 @@
             <select style="max-width:240px">${Object.keys(SNAME).map((x) => `<option value="${x}" ${x === p.series ? 'selected' : ''}>${SNAME[x]}</option>`).join('')}</select>
             <button class="btn fill">Save</button><span class="small muted" data-len></span>`;
           ta.after(sel);
-          const len = sel.querySelector('[data-len]'); const upd = () => (len.textContent = ta.value.length + ' characters' + (sel.querySelector('select').value === 'x' && ta.value.length > 280 ? ' (over 280 for X)' : '')); ta.addEventListener('input', upd); upd();
+          const len = sel.querySelector('[data-len]'); const upd = () => { const parts = ta.value.split(/\n\s*---\s*\n/).filter((x) => x.trim()); const isX = sel.querySelector('select').value === 'x';
+            len.textContent = isX && parts.length > 1 ? `Thread of ${parts.length} posts, longest ${Math.max(...parts.map((x) => x.trim().length))} characters${parts.some((x) => x.trim().length > 280) ? ' (one is over 280)' : ''}` : ta.value.length + ' characters' + (isX && ta.value.length > 280 ? ' (over 280 for X)' : ''); }; ta.addEventListener('input', upd); upd();
           sel.querySelector('button').addEventListener('click', () => { const [pl, se] = sel.querySelectorAll('select'); patch({ action: 'edit', body: ta.value, platform: pl.value, series: se.value }, 'Saved'); });
         }
       }));

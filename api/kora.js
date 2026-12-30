@@ -503,7 +503,7 @@ const worker = {
     const ideas = await q(`SELECT id, text, tags, series FROM kora_ideas WHERE used_at IS NULL ORDER BY id LIMIT 30`);
     const drafts = await one(`SELECT count(*)::int AS n FROM kora_posts WHERE status='draft'`);
     // what Kora wrote lately and how it did, so new drafts do not repeat and can learn from real numbers
-    const recent = await q(`SELECT p.id, p.platform, p.series, p.format, p.status, LEFT(p.body, 400) AS body, p.created_at, p.published_at, p.approved_via, p.source, p.helped,
+    const recent = await q(`SELECT p.id, p.platform, p.series, p.format, p.status, LEFT(p.body, 400) AS body, p.created_at, p.published_at, p.scheduled_for, p.approved_via, p.source, p.helped,
         m.impressions, COALESCE(m.reactions,0)+COALESCE(m.comments,0)+COALESCE(m.shares,0)+COALESCE(m.saves,0) AS engagements, m.post_id IS NOT NULL AS has_numbers
       FROM kora_posts p LEFT JOIN LATERAL (SELECT * FROM kora_metrics WHERE post_id=p.id ORDER BY captured_at DESC LIMIT 1) m ON true
       WHERE p.created_at > $1 ORDER BY p.id DESC LIMIT 40`, [t - 45 * 86400e3]);
@@ -519,7 +519,9 @@ const worker = {
     const fbReplies = await q(`SELECT id, external_comment_id, chosen, replied_by, author, LEFT(comment, 300) AS comment FROM kora_comments WHERE status='approved' AND channel='facebook' AND external_comment_id IS NOT NULL ORDER BY id LIMIT 5`);
     const lessons = await q(`SELECT kind, text FROM kora_lessons WHERE status='approved' ORDER BY id DESC LIMIT 40`);
     const tracked = await q(`SELECT id, platform, external_id, published_at FROM kora_posts WHERE status='published' AND external_id IS NOT NULL AND platform IN ('facebook','x') AND published_at > $1 ORDER BY id DESC LIMIT 40`, [t - 30 * 86400e3]);
-    return { settings, commands, due, ideas, recent, waitingDrafts: drafts?.n || 0, now: t, today, week: isoWeek(today), needPlan, plans, planItems, scriptItems, comments, fbReplies, lessons, tracked };
+    // when the next approved post is due, so the worker (which checks in every 20 minutes to let the database sleep) wakes for it
+    const nd = await one(`SELECT MIN(scheduled_for) AS t FROM kora_posts WHERE status='approved' AND scheduled_for > $1`, [t]);
+    return { settings, commands, due, ideas, recent, nextDue: nd?.t ? Number(nd.t) : null, waitingDrafts: drafts?.n || 0, now: t, today, week: isoWeek(today), needPlan, plans, planItems, scriptItems, comments, fbReplies, lessons, tracked };
   },
   'POST worker/drafts': async (req) => {
     const list = (Array.isArray(body(req).drafts) ? body(req).drafts : []).slice(0, 20); const ids = []; const t = now();
