@@ -4,7 +4,22 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
   const PNAME = { linkedin: 'LinkedIn', x: 'X', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' };
-  const SNAME = { bitya: 'ClickThinking with Bitya', from2045: 'From 2045', build_notes: 'Build notes', money_truths: 'Money truths', nations: 'Letters to nations', global: 'Global councils', sunday: 'Sunday', better: 'Better every day', work: 'The future of work', other: 'Other' };
+  // Koko (2026-12-31): the same page at koko.kobocent.com is Kobocent's agent: its own series, name, mark and colours.
+  const KOKO = location.hostname.startsWith('koko.');
+  const SNAME = KOKO ? { explainers: 'Money in 60 seconds', industry: 'Where money is heading', news: 'Same-day takes', product: 'Kobocent in use', numbers: 'Kobocent in numbers', build_notes: 'Build notes', memes: 'Fintech Friday', stories: 'Real people', other: 'Other' } : { bitya: 'ClickThinking with Bitya', from2045: 'From 2045', build_notes: 'Build notes', money_truths: 'Money truths', nations: 'Letters to nations', global: 'Global councils', sunday: 'Sunday', better: 'Better every day', work: 'The future of work', other: 'Other' };
+  if (KOKO) {
+    // Every word the page writes says Kora; on Koko's address it says Koko, with the Kobocent mark (no separate copy of the UI).
+    document.documentElement.classList.add('koko'); document.title = 'Koko · control room';
+    const fix = (root) => {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n;
+      while ((n = w.nextNode())) if (n.nodeValue.includes('Kora')) n.nodeValue = n.nodeValue.replace(/Kora/g, 'Koko');
+      root.querySelectorAll?.('img[src="/images/eo-monogram.png"]').forEach((im) => { im.src = '/images/kobocent-mark.png'; });
+      root.querySelectorAll?.('[placeholder*="Kora"],[aria-label*="Kora"]').forEach((el) => { for (const a of ['placeholder', 'aria-label']) { const v = el.getAttribute(a); if (v) el.setAttribute(a, v.replace(/Kora/g, 'Koko')); } });
+    };
+    new MutationObserver((ms) => ms.forEach((m) => { m.addedNodes.forEach((x) => (x.nodeType === 3 ? (x.nodeValue.includes('Kora') && (x.nodeValue = x.nodeValue.replace(/Kora/g, 'Koko'))) : x.nodeType === 1 && fix(x))); if (m.type === 'characterData' && m.target.nodeValue.includes('Kora')) m.target.nodeValue = m.target.nodeValue.replace(/Kora/g, 'Koko'); }))
+      .observe(document.body, { childList: true, subtree: true, characterData: true });
+    const ic = document.querySelector('link[rel="icon"]'); if (ic) ic.href = '/images/kobocent-mark.png';
+  }
   const fmtT = (ms) => ms ? new Date(Number(ms)).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
   const ago = (ms) => { if (!ms) return 'never'; const s = (Date.now() - Number(ms)) / 1000; if (s < 90) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; return Math.round(s / 86400) + ' days ago'; };
   const num = (n) => (n == null ? '—' : Number(n).toLocaleString('en-US'));

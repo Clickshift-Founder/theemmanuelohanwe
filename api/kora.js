@@ -22,7 +22,12 @@ const now = () => Date.now();
 // What a video sounds like: 'own' (his recording), 'clone' (his cloned voice), 'none' (captions and music); null when not a video.
 const VOICE_KIND = `(CASE WHEN p.format='video' THEN COALESCE(p.media->0->>'voice_kind', CASE p.media->0->>'voice' WHEN 'true' THEN 'own' WHEN 'false' THEN 'none' END) END) AS voice_kind`;
 const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
-const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'global', 'sunday', 'better', 'work', 'other'];
+// Koko (2026-12-31): Kobocent's agent uses this same control room, deployed as a second Vercel project with KORA_AGENT=koko,
+// its own database and the address koko.kobocent.com. Only the series and starting settings differ.
+const AGENT = String(process.env.KORA_AGENT || '').toLowerCase() === 'koko' ? 'koko' : 'kora';
+const SERIES = AGENT === 'koko'
+  ? ['explainers', 'industry', 'news', 'product', 'numbers', 'build_notes', 'memes', 'stories', 'other']
+  : ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'global', 'sunday', 'better', 'work', 'other'];
 const FORMATS = ['text', 'image', 'carousel', 'video', 'thread'];
 const MEDIA_MIME = ['image/png', 'image/jpeg', 'image/webp', 'video/mp4'];
 const STATUSES = ['draft', 'approved', 'posting', 'published', 'skipped', 'failed'];
@@ -49,6 +54,24 @@ const DEFAULT_SETTINGS = {
     global: { enabled: true, per_week: 2 }, // Global councils: UN, AfDB, WTO, IMF… leadership and economic policy (founder, 2026-12-31)
   },
 };
+// Koko's starting plan (founder, 2026-12-31): LinkedIn company page twice a day, X three times; YouTube, TikTok, Facebook later.
+if (AGENT === 'koko') Object.assign(DEFAULT_SETTINGS, {
+  drafts_per_day: 5,
+  auto_reply: { facebook: false },
+  platforms: {
+    linkedin: { enabled: true, auto_publish: true, daily_cap: 2, times: ['09:00', '16:00'] },
+    x: { enabled: true, auto_publish: true, daily_cap: 3, times: ['08:00', '13:00', '19:00'] },
+    facebook: { enabled: false, auto_publish: false, daily_cap: 1, times: ['19:00'] },
+    instagram: { enabled: false, auto_publish: false, daily_cap: 1, times: ['19:30'] },
+    tiktok: { enabled: false, auto_publish: false, daily_cap: 1, times: ['18:00'] },
+    youtube: { enabled: false, auto_publish: false, daily_cap: 1, times: ['17:00'] },
+  },
+  series: {
+    explainers: { enabled: true, per_week: 6 }, industry: { enabled: true, per_week: 6 }, news: { enabled: true, per_week: 6 },
+    product: { enabled: true, per_week: 5 }, numbers: { enabled: true, per_week: 1 }, build_notes: { enabled: true, per_week: 2 },
+    memes: { enabled: true, per_week: 2 }, stories: { enabled: false, per_week: 1 }, // stories only when he gives real ones
+  },
+});
 
 // ── schema (idempotent, once per cold start)
 let ready = null;
@@ -698,7 +721,7 @@ module.exports = async (req, res) => {
     await ensure();
     if (key === 'GET state') {
       const hasPw = !!(await secret('password_hash'));
-      return res.json({ setup: !hasPw, setupAllowed: !hasPw && !!process.env.KORA_SETUP_CODE, authed: hasPw && (await authed(req)), totp: !!(await secret('totp_secret')) });
+      return res.json({ agent: AGENT, setup: !hasPw, setupAllowed: !hasPw && !!process.env.KORA_SETUP_CODE, authed: hasPw && (await authed(req)), totp: !!(await secret('totp_secret')) });
     }
     if (key === 'POST setup') {
       if (await secret('password_hash')) return res.status(409).json({ error: 'Already set up. Sign in.' });

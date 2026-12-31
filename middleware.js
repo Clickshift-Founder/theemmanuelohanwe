@@ -14,11 +14,16 @@ export default function middleware(request) {
     return new Response(null, { status: 308, headers: { Location: `https://www.theemmanuelohanwe.com${url.pathname}${url.search}` } });
   }
   // TikTok sends Kora's sign-in back here (the Login Kit redirect URI); the control room's own script finishes it.
-  if (url.pathname === '/tiktok/callback' && host.startsWith('kora.')) {
+  // Koko's control room (koko.kobocent.com, 2026-12-31) is the same page from a second Vercel project: on that address only the
+  // control room, its files and the Kobocent mark are served; everything else goes to the front page (the control room).
+  if (host.startsWith('koko.') && !(url.pathname === '/' || url.pathname === '/kora' || url.pathname.startsWith('/kora/') || url.pathname === '/tiktok/callback' || url.pathname === '/images/kobocent-mark.png')) {
+    return new Response(null, { status: 307, headers: { Location: '/' } });
+  }
+  if (url.pathname === '/tiktok/callback' && (host.startsWith('kora.') || host.startsWith('koko.'))) {
     return new Response(null, { headers: { 'x-middleware-rewrite': new URL('/kora', request.url).toString() } });
   }
   if (url.pathname === '/') {
-    const page = host.startsWith('kora.') ? '/kora' : host.startsWith('indaba.') ? '/indaba' : null;
+    const page = host.startsWith('kora.') || host.startsWith('koko.') ? '/kora' : host.startsWith('indaba.') ? '/indaba' : null;
     if (page) return new Response(null, { headers: { 'x-middleware-rewrite': new URL(page, request.url).toString() } });
   }
   return new Response(null, { headers: { 'x-middleware-next': '1' } });

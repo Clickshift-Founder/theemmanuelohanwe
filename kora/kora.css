@@ -256,3 +256,6 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; fo
 .job i { flex: none; width: 22px; height: 22px; margin-top: 2px; border-radius: 50%; border: 3px solid rgba(245,239,230,.3); border-top-color: #F5EFE6; animation: jobspin 1s linear infinite; }
 @keyframes jobspin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .job i { animation: none; } }
+
+/* Koko (2026-12-31): Kobocent's agent at koko.kobocent.com — Kobocent colours (clickbot src/pnl/brand.js), light by default. */
+html.koko { --camel:#E4D8C6; --terra:#C1502E; --espresso:#20211F; --cream:#F7F3EE; --ink:#2A2A2A; --muted:#6B5D52; --line:#E4D8C6; --card:#FFFFFF; --ok:#58834C; --warn:#B68B2A; --bad:#B84A40; }
