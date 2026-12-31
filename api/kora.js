@@ -518,7 +518,7 @@ const worker = {
     const comments = await q(`SELECT c.*, LEFT(p.body, 1200) AS post_body FROM kora_comments c LEFT JOIN kora_posts p ON p.id = c.post_id WHERE c.status='new' ORDER BY c.id LIMIT 5`);
     const fbReplies = await q(`SELECT id, external_comment_id, chosen, replied_by, author, LEFT(comment, 300) AS comment FROM kora_comments WHERE status='approved' AND channel='facebook' AND external_comment_id IS NOT NULL ORDER BY id LIMIT 5`);
     const lessons = await q(`SELECT kind, text FROM kora_lessons WHERE status='approved' ORDER BY id DESC LIMIT 40`);
-    const tracked = await q(`SELECT id, platform, external_id, published_at FROM kora_posts WHERE status='published' AND external_id IS NOT NULL AND platform IN ('facebook','x') AND published_at > $1 ORDER BY id DESC LIMIT 40`, [t - 30 * 86400e3]);
+    const tracked = await q(`SELECT id, platform, external_id, published_at FROM kora_posts WHERE status='published' AND external_id IS NOT NULL AND platform IN ('facebook','x','youtube') AND published_at > $1 ORDER BY id DESC LIMIT 40`, [t - 30 * 86400e3]);
     // when the next approved post is due, so the worker (which checks in every 20 minutes to let the database sleep) wakes for it
     const nd = await one(`SELECT MIN(scheduled_for) AS t FROM kora_posts WHERE status='approved' AND scheduled_for > $1`, [t]);
     return { settings, commands, due, ideas, recent, nextDue: nd?.t ? Number(nd.t) : null, waitingDrafts: drafts?.n || 0, now: t, today, week: isoWeek(today), needPlan, plans, planItems, scriptItems, comments, fbReplies, lessons, tracked };
