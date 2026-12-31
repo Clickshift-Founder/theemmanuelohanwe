@@ -22,7 +22,7 @@ const now = () => Date.now();
 // What a video sounds like: 'own' (his recording), 'clone' (his cloned voice), 'none' (captions and music); null when not a video.
 const VOICE_KIND = `(CASE WHEN p.format='video' THEN COALESCE(p.media->0->>'voice_kind', CASE p.media->0->>'voice' WHEN 'true' THEN 'own' WHEN 'false' THEN 'none' END) END) AS voice_kind`;
 const PLATFORMS = ['linkedin', 'x', 'facebook', 'instagram', 'tiktok', 'youtube'];
-const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'sunday', 'better', 'work', 'other'];
+const SERIES = ['bitya', 'from2045', 'build_notes', 'money_truths', 'nations', 'global', 'sunday', 'better', 'work', 'other'];
 const FORMATS = ['text', 'image', 'carousel', 'video', 'thread'];
 const MEDIA_MIME = ['image/png', 'image/jpeg', 'image/webp', 'video/mp4'];
 const STATUSES = ['draft', 'approved', 'posting', 'published', 'skipped', 'failed'];
@@ -46,6 +46,7 @@ const DEFAULT_SETTINGS = {
     bitya: { enabled: true, per_week: 1 }, from2045: { enabled: true, per_week: 1 }, build_notes: { enabled: true, per_week: 2 },
     money_truths: { enabled: true, per_week: 1 }, nations: { enabled: true, per_week: 1 }, sunday: { enabled: true, per_week: 1 },
     better: { enabled: true, per_week: 3 }, work: { enabled: true, per_week: 2 }, // Better every day, The future of work (founder, 2026-12-19)
+    global: { enabled: true, per_week: 2 }, // Global councils: UN, AfDB, WTO, IMF… leadership and economic policy (founder, 2026-12-31)
   },
 };
 
