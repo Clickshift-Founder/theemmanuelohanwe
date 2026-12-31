@@ -188,5 +188,17 @@
   // footer: back to the top
   $$('.to-top').forEach(b => b.addEventListener('click', () => scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' })));
 
+  // Kobocent's numbers, live from its stats API (through /api/kobocent-stats), so they grow on their own and match
+  // kobocent.com. The figures typed in the HTML stay if the call fails.
+  if ($('[data-kc-live]')) {
+    const compact = (v) => v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(Math.round(v));
+    fetch('/api/kobocent-stats').then(r => r.json()).then(d => {
+      if (!d || !d.ok) return;
+      if (d.users) $('[data-kc="users"]').forEach(el => { el.textContent = `${d.users.toLocaleString('en-US')} users`; });
+      if (d.volume_usd) $('[data-kc="volume"]').forEach(el => { el.textContent = `${compact(d.volume_usd)} processed`; });
+      if (d.transactions) $('[data-kc="transactions"]').forEach(el => { el.textContent = `${d.transactions.toLocaleString('en-US')} transactions`; });
+    }).catch(() => {});
+  }
+
   const yr = $('#yr'); if (yr) yr.textContent = new Date().getFullYear();
 })();
