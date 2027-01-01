@@ -12,7 +12,7 @@ const { neon } = require('@neondatabase/serverless');
 
 let _sql = null;
 const db = () => {
-  if (!_sql) { const url = process.env.KORA_DATABASE_URL || process.env.DATABASE_URL; if (!url) throw Object.assign(new Error('The database is not connected yet (KORA_DATABASE_URL or DATABASE_URL)'), { status: 503 }); _sql = neon(url); }
+  if (!_sql) { const url = process.env.KORA_DATABASE_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL; if (!url) throw Object.assign(new Error('The database is not connected yet (KORA_DATABASE_URL, DATABASE_URL or POSTGRES_URL). Connect the Neon database to this project in Vercel, Storage, then redeploy'), { status: 503 }); _sql = neon(url); }
   return _sql;
 };
 const q = async (text, params = []) => { const s = db(); return s.query ? s.query(text, params) : s(text, params); };
